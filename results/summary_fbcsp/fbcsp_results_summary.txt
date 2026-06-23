@@ -1,0 +1,50 @@
+FBCSP RESULTS SUMMARY
+======================================================================
+
+Model comparison:
+                            model                    setting  accuracy  balanced_accuracy  macro_f1  cohen_kappa  roc_auc_ovr_macro
+Raw flatten + Logistic Regression       pooled cross-session       NaN                NaN       NaN          NaN                NaN
+                 FBCSP + MI + LDA       pooled cross-session  0.398920           0.398920  0.391473     0.198560           0.663127
+                 FBCSP + MI + LDA subject-wise cross-session  0.606867           0.606867  0.607912     0.475823           0.853248
+
+Subject-wise variability:
+           metric     mean      std      min      max  best_subject  worst_subject
+         accuracy 0.606867 0.150580 0.343750 0.822917             3              5
+balanced_accuracy 0.606867 0.150580 0.343750 0.822917             3              5
+         macro_f1 0.595384 0.159925 0.331074 0.822176             3              5
+      cohen_kappa 0.475823 0.200773 0.125000 0.763889             3              5
+roc_auc_ovr_macro 0.843532 0.110185 0.624695 0.975116             3              5
+
+Selected FBCSP features by band:
+    band  n_features  n_selected  mean_mi   max_mi
+20-24 Hz           4           3 0.038415 0.052878
+16-20 Hz           4           3 0.025039 0.035786
+ 8-12 Hz           4           2 0.028725 0.051906
+12-16 Hz           4           2 0.022640 0.033772
+24-28 Hz           4           1 0.019126 0.032629
+28-30 Hz           4           1 0.009191 0.028830
+
+Class-wise metrics from aggregate confusion matrix:
+  class  tp  fp  fn   tn  precision   recall       f1
+   LEFT 351 137 297 1807   0.719262 0.541667 0.617958
+  RIGHT 370 169 278 1775   0.686456 0.570988 0.623420
+   STOP 402 334 246 1610   0.546196 0.620370 0.580925
+CONFIRM 450 379 198 1565   0.542823 0.694444 0.609343
+
+Reject option operating points:
+ threshold  coverage  accepted_accuracy  n_accepted  n_total
+      0.50  0.893904           0.637894      2317.0   2592.0
+      0.60  0.767747           0.681910      1990.0   2592.0
+      0.70  0.630401           0.727662      1634.0   2592.0
+      0.75  0.567130           0.756463      1470.0   2592.0
+      0.80  0.511188           0.782642      1325.0   2592.0
+      0.85  0.434799           0.809228      1127.0   2592.0
+      0.90  0.347994           0.840355       902.0   2592.0
+      0.95  0.253086           0.891768       656.0   2592.0
+
+Interpretation notes:
+- Raw-flatten Logistic Regression is close to chance level for the 4-class task.
+- FBCSP substantially improves performance, especially in the subject-wise setting.
+- The pooled-to-subject-wise gap suggests strong subject-specific MI EEG patterns.
+- Selected FBCSP features are concentrated in mu/beta sub-bands, supporting physiological plausibility.
+- The reject option shows a clear coverage-accuracy trade-off, useful for reliable command selection.

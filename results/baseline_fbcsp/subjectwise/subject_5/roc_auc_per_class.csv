@@ -1,0 +1,5 @@
+class_index,class_name,command,auc_ovr
+0,left_hand,LEFT,0.6340020576131687
+1,right_hand,RIGHT,0.6960519547325102
+2,feet,STOP,0.6082818930041152
+3,tongue,CONFIRM,0.5604423868312758

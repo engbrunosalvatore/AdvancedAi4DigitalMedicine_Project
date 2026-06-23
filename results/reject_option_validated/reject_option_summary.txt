@@ -1,0 +1,69 @@
+VALIDATED REJECT OPTION SUMMARY
+========================================================================
+
+Scope:
+- Model: Riemannian TS-LR.
+- Decision rule: accept predicted command only when max probability >= selected threshold.
+- Rejected predictions are assigned to NO_COMMAND.
+- The confidence threshold is selected on internal validation only.
+- The held-out test set is used once for final evaluation.
+
+Configuration:
+{
+  "data_path": "processed\\bciciv2a_csp_ready.npz",
+  "output_dir": "results\\reject_option_validated",
+  "validation_size": 0.25,
+  "target_accepted_accuracy": 0.75,
+  "min_coverage": 0.1,
+  "threshold_min": 0.25,
+  "threshold_max": 0.95,
+  "threshold_step": 0.025,
+  "n_bins": 10,
+  "random_state": 42,
+  "covariance_estimator": "oas",
+  "metric": "riemann",
+  "logistic_c": 1.0,
+  "logistic_max_iter": 3000,
+  "command_names": [
+    "LEFT",
+    "RIGHT",
+    "STOP",
+    "CONFIRM"
+  ],
+  "chosen_threshold": 0.675,
+  "selection_reason": "Selected on validation: maximum coverage among thresholds with accepted_accuracy >= 0.750 and coverage >= 0.100."
+}
+
+Selected validation threshold:
+ threshold    n_total  n_accepted  n_rejected  coverage  rejection_rate  accepted_accuracy  accepted_balanced_accuracy  accepted_macro_f1  accepted_kappa  selective_risk  rejected_would_have_been_accuracy  mean_confidence_accepted  median_confidence_accepted  mean_confidence_rejected  median_confidence_rejected                                                                                                 selection_reason  target_accepted_accuracy  min_coverage
+  0.675000 648.000000  250.000000  398.000000  0.385802        0.614198           0.756000                    0.747068           0.752343        0.671010        0.244000                           0.454774                  0.821448                    0.809315                  0.513374                    0.520720 Selected on validation: maximum coverage among thresholds with accepted_accuracy >= 0.750 and coverage >= 0.100.                  0.750000      0.100000
+
+Selection reason: Selected on validation: maximum coverage among thresholds with accepted_accuracy >= 0.750 and coverage >= 0.100.
+
+Held-out test result at selected threshold:
+ threshold  n_total  n_accepted  n_rejected  coverage  rejection_rate  accepted_accuracy  accepted_balanced_accuracy  accepted_macro_f1  accepted_kappa  selective_risk  rejected_would_have_been_accuracy  mean_confidence_accepted  median_confidence_accepted  mean_confidence_rejected  median_confidence_rejected    selection_source                                                                                                 selection_reason
+  0.675000     2592        1429        1163  0.551312        0.448688           0.592722                    0.580287           0.578963        0.450916        0.407278                           0.392949                  0.852661                    0.863460                  0.531051                    0.532774 validation_internal Selected on validation: maximum coverage among thresholds with accepted_accuracy >= 0.750 and coverage >= 0.100.
+
+Full test performance without reject:
+                 split  n_samples  accuracy  balanced_accuracy  macro_f1  cohen_kappa  mean_confidence  median_confidence
+heldout_test_no_reject       2592  0.503086           0.503086  0.497554     0.337449         0.708358           0.713737
+
+Calibration metrics:
+              split  n_samples  accuracy  balanced_accuracy  macro_f1  cohen_kappa  mean_confidence  median_confidence  multiclass_brier_score      ece  log_loss
+validation_internal        648  0.570988           0.570988  0.570310     0.427984         0.632230           0.612070                0.551567 0.071268  1.027316
+       heldout_test       2592  0.503086           0.503086  0.497554     0.337449         0.708358           0.713737                0.686696 0.206601  1.327414
+
+Rejection summary by true command:
+true_command  n_total  n_accepted  n_rejected  coverage  rejection_rate  accepted_accuracy  would_be_accuracy_without_reject
+     CONFIRM      648         315         333  0.486111        0.513889           0.368254                          0.342593
+        LEFT      648         387         261  0.597222        0.402778           0.720930                          0.603395
+       RIGHT      648         390         258  0.601852        0.398148           0.694872                          0.595679
+        STOP      648         337         311  0.520062        0.479938           0.537092                          0.470679
+
+Interpretation guidance:
+- Higher thresholds usually increase accepted accuracy but lower coverage.
+- Coverage is the fraction of EEG trials for which the model executes a command.
+- Rejection rate is the fraction assigned to NO_COMMAND.
+- Accepted accuracy is computed only among accepted commands.
+- Selective risk is 1 - accepted accuracy.
+- This analysis evaluates reliability of command execution, not real-time closed-loop control.

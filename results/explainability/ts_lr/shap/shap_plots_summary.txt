@@ -1,0 +1,51 @@
+TS-LR SHAP PLOTS SUMMARY
+========================================================================
+
+Generated plots:
+- shap_beeswarm_<COMMAND>.png: colorful SHAP summary / beeswarm plots.
+- shap_bar_<COMMAND>.png: class-wise SHAP global bar plots.
+- shap_global_bar.png: average mean absolute SHAP importance across classes.
+- local_waterfall/*.png: local explanation plots for selected examples, when supported.
+
+Method:
+- The saved TS-LR model is not retrained.
+- EEG trials are transformed using the saved covariance and tangent-space steps.
+- SHAP explains the Logistic Regression classifier in tangent-space feature space.
+- Raw EEG samples are not explained directly.
+- Background samples come from training data only.
+
+Background samples: 200
+Explained test samples: 300
+Max displayed features per plot: 20
+
+Top global SHAP features:
+ rank  feature_index feature_name  mean_abs_shap  max_abs_shap
+    1            225      CPz-CPz       0.683967      1.367934
+    2            232      CP2-CP2       0.602847      1.070827
+    3            162        Cz-Cz       0.537042      1.074083
+    4            187        C4-C4       0.508390      1.016780
+    5            238      CP4-CP4       0.450600      0.807313
+    6            252      POz-POz       0.389438      0.602002
+    7            208      CP3-CP3       0.387676      0.775352
+    8            133        C3-C3       0.365718      0.624898
+    9            217      CP1-CP1       0.331515      0.663030
+   10             63      FCz-FCz       0.330519      0.661037
+   11            148        C1-C1       0.321953      0.516818
+   12             22      FC3-FC3       0.284359      0.472083
+   13            247        Pz-Pz       0.280957      0.561915
+   14            250        P2-P2       0.268738      0.389427
+   15            243        P1-P1       0.241616      0.300481
+
+Local examples:
+           example_type  local_row  original_test_index  y_true  y_pred true_command pred_command  confidence
+correct_high_confidence         73                  716       1       1        RIGHT        RIGHT    0.999291
+ correct_low_confidence        262                 2329       3       3      CONFIRM      CONFIRM    0.362766
+  wrong_high_confidence        279                 2446       3       0      CONFIRM         LEFT    0.982127
+
+Interpretation caution:
+- SHAP values explain the saved model's behavior.
+- They do not establish causal neurophysiological mechanisms.
+- Tangent-space features are covariance-derived model features, not raw channel amplitudes.
+
+Warnings:
+- None.

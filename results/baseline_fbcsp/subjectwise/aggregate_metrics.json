@@ -1,0 +1,85 @@
+{
+    "accuracy": 0.6068672839506173,
+    "balanced_accuracy": 0.6068672839506173,
+    "macro_f1": 0.6079115632183736,
+    "cohen_kappa": 0.47582304526748975,
+    "classification_report": {
+        "left_hand->LEFT": {
+            "precision": 0.7192622950819673,
+            "recall": 0.5416666666666666,
+            "f1-score": 0.6179577464788732,
+            "support": 648.0
+        },
+        "right_hand->RIGHT": {
+            "precision": 0.686456400742115,
+            "recall": 0.5709876543209876,
+            "f1-score": 0.6234203875315922,
+            "support": 648.0
+        },
+        "feet->STOP": {
+            "precision": 0.5461956521739131,
+            "recall": 0.6203703703703703,
+            "f1-score": 0.5809248554913294,
+            "support": 648.0
+        },
+        "tongue->CONFIRM": {
+            "precision": 0.5428226779252111,
+            "recall": 0.6944444444444444,
+            "f1-score": 0.6093432633716994,
+            "support": 648.0
+        },
+        "accuracy": 0.6068672839506173,
+        "macro avg": {
+            "precision": 0.6236842564808016,
+            "recall": 0.6068672839506173,
+            "f1-score": 0.6079115632183736,
+            "support": 2592.0
+        },
+        "weighted avg": {
+            "precision": 0.6236842564808016,
+            "recall": 0.6068672839506173,
+            "f1-score": 0.6079115632183736,
+            "support": 2592.0
+        }
+    },
+    "confusion_matrix": [
+        [
+            351,
+            83,
+            107,
+            107
+        ],
+        [
+            66,
+            370,
+            114,
+            98
+        ],
+        [
+            35,
+            37,
+            402,
+            174
+        ],
+        [
+            36,
+            49,
+            113,
+            450
+        ]
+    ],
+    "roc_auc_ovr_macro": 0.853248004305746,
+    "roc_auc_ovr_weighted": 0.8532480043057462,
+    "per_subject_mean": {
+        "accuracy": 0.6068672839506174,
+        "balanced_accuracy": 0.6068672839506174,
+        "macro_f1": 0.5953840879313068,
+        "cohen_kappa": 0.47582304526748964
+    },
+    "per_subject_std": {
+        "accuracy": 0.15057977125479172,
+        "balanced_accuracy": 0.15057977125479174,
+        "macro_f1": 0.15992533917855328,
+        "cohen_kappa": 0.2007730283397223
+    }
+}

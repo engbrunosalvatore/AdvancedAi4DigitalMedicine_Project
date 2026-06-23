@@ -1,0 +1,68 @@
+STATISTICAL ANALYSIS SUMMARY
+========================================================================
+
+Protocol:
+- Uses saved subject-wise held-out results from results/model_comparison.
+- No model is trained or tuned in this script.
+- Tests are paired across the same 9 subjects.
+
+Friedman tests across FBCSP, MDM, and TS-LR:
+           metric  n_subjects  n_models  statistic  p_value
+         accuracy           9         3  10.888889 0.004320
+         macro_f1           9         3   8.222222 0.016390
+      cohen_kappa           9         3  10.888889 0.004320
+roc_auc_ovr_macro           9         3  11.555556 0.003096
+
+Pairwise Wilcoxon signed-rank tests with Holm correction:
+           metric          model_a          model_b  n_subjects   mean_a   mean_b  mean_difference_a_minus_b  median_difference_a_minus_b  wilcoxon_statistic  p_value  p_value_holm
+         accuracy FBCSP + MI + LDA   Riemannian MDM           9 0.606867 0.577160                   0.029707                    -0.010417           19.000000 0.734375      0.734375
+         accuracy FBCSP + MI + LDA Riemannian TS-LR           9 0.606867 0.670910                  -0.064043                    -0.052083            0.000000 0.003906      0.011719
+         accuracy   Riemannian MDM Riemannian TS-LR           9 0.577160 0.670910                  -0.093750                    -0.076389            1.000000 0.007812      0.015625
+         macro_f1 FBCSP + MI + LDA   Riemannian MDM           9 0.595384 0.560189                   0.035195                    -0.003706           20.000000 0.820312      0.820312
+         macro_f1 FBCSP + MI + LDA Riemannian TS-LR           9 0.595384 0.661279                  -0.065895                    -0.050675            1.000000 0.007812      0.023438
+         macro_f1   Riemannian MDM Riemannian TS-LR           9 0.560189 0.661279                  -0.101090                    -0.090160            1.000000 0.007812      0.023438
+      cohen_kappa FBCSP + MI + LDA   Riemannian MDM           9 0.475823 0.436214                   0.039609                    -0.013889           19.000000 0.734375      0.734375
+      cohen_kappa FBCSP + MI + LDA Riemannian TS-LR           9 0.475823 0.561214                  -0.085391                    -0.069444            0.000000 0.003906      0.011719
+      cohen_kappa   Riemannian MDM Riemannian TS-LR           9 0.436214 0.561214                  -0.125000                    -0.101852            1.000000 0.007812      0.015625
+roc_auc_ovr_macro FBCSP + MI + LDA   Riemannian MDM           9 0.843532 0.827703                   0.015829                     0.024306           13.000000 0.300781      0.300781
+roc_auc_ovr_macro FBCSP + MI + LDA Riemannian TS-LR           9 0.843532 0.899513                  -0.055981                    -0.058996            1.000000 0.007812      0.015625
+roc_auc_ovr_macro   Riemannian MDM Riemannian TS-LR           9 0.827703 0.899513                  -0.071809                    -0.056890            0.000000 0.003906      0.011719
+
+Bootstrap mean confidence intervals:
+           metric            model  n_subjects     mean      std  ci_lower  ci_upper  n_bootstrap
+         accuracy FBCSP + MI + LDA           9 0.606867 0.150580  0.510793  0.696759        10000
+         accuracy   Riemannian MDM           9 0.577160 0.123761  0.500386  0.650849        10000
+         accuracy Riemannian TS-LR           9 0.670910 0.118765  0.596836  0.743441        10000
+         macro_f1 FBCSP + MI + LDA           9 0.595384 0.159925  0.493147  0.691111        10000
+         macro_f1   Riemannian MDM           9 0.560189 0.133409  0.477785  0.640341        10000
+         macro_f1 Riemannian TS-LR           9 0.661279 0.123668  0.584249  0.736699        10000
+      cohen_kappa FBCSP + MI + LDA           9 0.475823 0.200773  0.347724  0.595679        10000
+      cohen_kappa   Riemannian MDM           9 0.436214 0.165015  0.333848  0.534465        10000
+      cohen_kappa Riemannian TS-LR           9 0.561214 0.158354  0.462449  0.657922        10000
+roc_auc_ovr_macro FBCSP + MI + LDA           9 0.843532 0.110185  0.770149  0.906150        10000
+roc_auc_ovr_macro   Riemannian MDM           9 0.827703 0.100489  0.763074  0.885568        10000
+roc_auc_ovr_macro Riemannian TS-LR           9 0.899513 0.078825  0.848473  0.945104        10000
+
+Bootstrap paired mean-difference confidence intervals:
+           metric          model_a          model_b  n_subjects  mean_difference_a_minus_b  ci_lower  ci_upper  n_bootstrap
+         accuracy FBCSP + MI + LDA   Riemannian MDM           9                   0.029707 -0.023544  0.091831        10000
+         accuracy FBCSP + MI + LDA Riemannian TS-LR           9                  -0.064043 -0.099151 -0.031250        10000
+         accuracy   Riemannian MDM Riemannian TS-LR           9                  -0.093750 -0.143904 -0.049383        10000
+         macro_f1 FBCSP + MI + LDA   Riemannian MDM           9                   0.035195 -0.023442  0.107496        10000
+         macro_f1 FBCSP + MI + LDA Riemannian TS-LR           9                  -0.065895 -0.104528 -0.029372        10000
+         macro_f1   Riemannian MDM Riemannian TS-LR           9                  -0.101090 -0.154565 -0.055213        10000
+      cohen_kappa FBCSP + MI + LDA   Riemannian MDM           9                   0.039609 -0.031391  0.122441        10000
+      cohen_kappa FBCSP + MI + LDA Riemannian TS-LR           9                  -0.085391 -0.132202 -0.041667        10000
+      cohen_kappa   Riemannian MDM Riemannian TS-LR           9                  -0.125000 -0.191872 -0.065844        10000
+roc_auc_ovr_macro FBCSP + MI + LDA   Riemannian MDM           9                   0.015829 -0.013373  0.044627        10000
+roc_auc_ovr_macro FBCSP + MI + LDA Riemannian TS-LR           9                  -0.055981 -0.083491 -0.029857        10000
+roc_auc_ovr_macro   Riemannian MDM Riemannian TS-LR           9                  -0.071809 -0.096894 -0.049793        10000
+
+Key interpretation:
+- Highest mean subject-wise accuracy: Riemannian TS-LR (0.6709, 95% CI [0.5968, 0.7434]).
+- Accuracy Wilcoxon FBCSP vs TS-LR after Holm correction: p = 0.0117.
+- Bootstrap paired accuracy difference for the stored comparison (FBCSP + MI + LDA minus Riemannian TS-LR): -0.0640, 95% CI [-0.0992, -0.0312].
+
+Caution:
+- The sample size is 9 subjects, so p-values should be interpreted cautiously.
+- Statistical testing complements, but does not replace, clinical and robustness analysis.

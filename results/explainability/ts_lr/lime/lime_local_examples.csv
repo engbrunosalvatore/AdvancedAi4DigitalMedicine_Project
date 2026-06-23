@@ -1,0 +1,61 @@
+example_type,example_index_within_explained_subset,rank,true_command,pred_command,confidence,lime_rule,lime_weight_for_predicted_class,html_file
+correct_high_confidence,24,1,CONFIRM,CONFIRM,0.9973479727000044,CP2-CP2 > 0.40,0.25328469503029755,results\explainability\ts_lr\lime\lime_correct_high_confidence_CONFIRM.html
+correct_high_confidence,24,2,CONFIRM,CONFIRM,0.9973479727000044,C3-C3 > 0.47,0.0877997695869671,results\explainability\ts_lr\lime\lime_correct_high_confidence_CONFIRM.html
+correct_high_confidence,24,3,CONFIRM,CONFIRM,0.9973479727000044,FC3-FC3 > 0.39,-0.07600695452925031,results\explainability\ts_lr\lime\lime_correct_high_confidence_CONFIRM.html
+correct_high_confidence,24,4,CONFIRM,CONFIRM,0.9973479727000044,C3-C1 > 0.15,0.07458204657122416,results\explainability\ts_lr\lime\lime_correct_high_confidence_CONFIRM.html
+correct_high_confidence,24,5,CONFIRM,CONFIRM,0.9973479727000044,P1-P1 > 0.38,0.07077889561370257,results\explainability\ts_lr\lime\lime_correct_high_confidence_CONFIRM.html
+correct_high_confidence,24,6,CONFIRM,CONFIRM,0.9973479727000044,CPz-CPz > 0.58,0.06569225148877796,results\explainability\ts_lr\lime\lime_correct_high_confidence_CONFIRM.html
+correct_high_confidence,24,7,CONFIRM,CONFIRM,0.9973479727000044,CP4-CP4 > 0.45,0.06401165679731573,results\explainability\ts_lr\lime\lime_correct_high_confidence_CONFIRM.html
+correct_high_confidence,24,8,CONFIRM,CONFIRM,0.9973479727000044,C2-C2 > 0.44,0.06388911661524162,results\explainability\ts_lr\lime\lime_correct_high_confidence_CONFIRM.html
+correct_high_confidence,24,9,CONFIRM,CONFIRM,0.9973479727000044,C4-C6 > 0.17,-0.06059759922341211,results\explainability\ts_lr\lime\lime_correct_high_confidence_CONFIRM.html
+correct_high_confidence,24,10,CONFIRM,CONFIRM,0.9973479727000044,C1-C1 > 0.47,0.05755301447173915,results\explainability\ts_lr\lime\lime_correct_high_confidence_CONFIRM.html
+correct_high_confidence,24,11,CONFIRM,CONFIRM,0.9973479727000044,P2-POz > 0.16,-0.04722906261128185,results\explainability\ts_lr\lime\lime_correct_high_confidence_CONFIRM.html
+correct_high_confidence,24,12,CONFIRM,CONFIRM,0.9973479727000044,FC3-CP3 > 0.14,0.046777190999886024,results\explainability\ts_lr\lime\lime_correct_high_confidence_CONFIRM.html
+correct_high_confidence,24,13,CONFIRM,CONFIRM,0.9973479727000044,-0.04 < Cz-Cz <= 0.43,-0.04392498165249547,results\explainability\ts_lr\lime\lime_correct_high_confidence_CONFIRM.html
+correct_high_confidence,24,14,CONFIRM,CONFIRM,0.9973479727000044,C5-C3 <= -0.07,0.04375639903434653,results\explainability\ts_lr\lime\lime_correct_high_confidence_CONFIRM.html
+correct_high_confidence,24,15,CONFIRM,CONFIRM,0.9973479727000044,P1-P2 > 0.11,0.043658321930850154,results\explainability\ts_lr\lime\lime_correct_high_confidence_CONFIRM.html
+correct_high_confidence,24,16,CONFIRM,CONFIRM,0.9973479727000044,C3-CP3 > 0.20,0.041016202744837145,results\explainability\ts_lr\lime\lime_correct_high_confidence_CONFIRM.html
+correct_high_confidence,24,17,CONFIRM,CONFIRM,0.9973479727000044,CP1-POz <= -0.07,0.0403153664256348,results\explainability\ts_lr\lime\lime_correct_high_confidence_CONFIRM.html
+correct_high_confidence,24,18,CONFIRM,CONFIRM,0.9973479727000044,FC4-C4 <= -0.12,-0.03724487623211535,results\explainability\ts_lr\lime\lime_correct_high_confidence_CONFIRM.html
+correct_high_confidence,24,19,CONFIRM,CONFIRM,0.9973479727000044,FC3-CP4 <= -0.08,0.03723174250254379,results\explainability\ts_lr\lime\lime_correct_high_confidence_CONFIRM.html
+correct_high_confidence,24,20,CONFIRM,CONFIRM,0.9973479727000044,FC1-CP1 > 0.14,-0.036367273722664406,results\explainability\ts_lr\lime\lime_correct_high_confidence_CONFIRM.html
+correct_low_confidence,42,1,STOP,STOP,0.3870145483303629,P2-P2 > 0.28,0.09914587131341353,results\explainability\ts_lr\lime\lime_correct_low_confidence_STOP.html
+correct_low_confidence,42,2,STOP,STOP,0.3870145483303629,-0.11 < CPz-CPz <= 0.58,-0.09778706046062868,results\explainability\ts_lr\lime\lime_correct_low_confidence_STOP.html
+correct_low_confidence,42,3,STOP,STOP,0.3870145483303629,P1-P1 > 0.38,0.07615485796602112,results\explainability\ts_lr\lime\lime_correct_low_confidence_STOP.html
+correct_low_confidence,42,4,STOP,STOP,0.3870145483303629,-0.45 < Cz-Cz <= -0.04,-0.07459304985382492,results\explainability\ts_lr\lime\lime_correct_low_confidence_STOP.html
+correct_low_confidence,42,5,STOP,STOP,0.3870145483303629,FC2-FC2 <= -0.28,0.07405194129006168,results\explainability\ts_lr\lime\lime_correct_low_confidence_STOP.html
+correct_low_confidence,42,6,STOP,STOP,0.3870145483303629,-0.82 < CP3-CP3 <= -0.37,-0.06735595113757703,results\explainability\ts_lr\lime\lime_correct_low_confidence_STOP.html
+correct_low_confidence,42,7,STOP,STOP,0.3870145483303629,C3-CPz > 0.16,0.04834089495549743,results\explainability\ts_lr\lime\lime_correct_low_confidence_STOP.html
+correct_low_confidence,42,8,STOP,STOP,0.3870145483303629,-0.45 < FC3-FC3 <= -0.10,-0.0463884387043053,results\explainability\ts_lr\lime\lime_correct_low_confidence_STOP.html
+correct_low_confidence,42,9,STOP,STOP,0.3870145483303629,FCz-CPz > 0.09,0.04401373420786923,results\explainability\ts_lr\lime\lime_correct_low_confidence_STOP.html
+correct_low_confidence,42,10,STOP,STOP,0.3870145483303629,-0.78 < C3-C3 <= -0.26,-0.04205487495165514,results\explainability\ts_lr\lime\lime_correct_low_confidence_STOP.html
+correct_low_confidence,42,11,STOP,STOP,0.3870145483303629,FC1-C3 > 0.09,0.035490345384920144,results\explainability\ts_lr\lime\lime_correct_low_confidence_STOP.html
+correct_low_confidence,42,12,STOP,STOP,0.3870145483303629,FC3-C3 > 0.08,0.03485791008168635,results\explainability\ts_lr\lime\lime_correct_low_confidence_STOP.html
+correct_low_confidence,42,13,STOP,STOP,0.3870145483303629,FC1-CP3 > 0.11,0.03161327854648208,results\explainability\ts_lr\lime\lime_correct_low_confidence_STOP.html
+correct_low_confidence,42,14,STOP,STOP,0.3870145483303629,Cz-CPz > 0.09,-0.029122414484519445,results\explainability\ts_lr\lime\lime_correct_low_confidence_STOP.html
+correct_low_confidence,42,15,STOP,STOP,0.3870145483303629,-0.10 < FC4-CP4 <= 0.01,0.028762211972725223,results\explainability\ts_lr\lime\lime_correct_low_confidence_STOP.html
+correct_low_confidence,42,16,STOP,STOP,0.3870145483303629,-0.58 < Pz-Pz <= 0.13,0.028119150419206224,results\explainability\ts_lr\lime\lime_correct_low_confidence_STOP.html
+correct_low_confidence,42,17,STOP,STOP,0.3870145483303629,CP1-CPz > 0.16,-0.027909732866903285,results\explainability\ts_lr\lime\lime_correct_low_confidence_STOP.html
+correct_low_confidence,42,18,STOP,STOP,0.3870145483303629,Cz-Pz > 0.11,-0.025456135107789435,results\explainability\ts_lr\lime\lime_correct_low_confidence_STOP.html
+correct_low_confidence,42,19,STOP,STOP,0.3870145483303629,-0.05 < C6-CP4 <= 0.20,0.024217847834468117,results\explainability\ts_lr\lime\lime_correct_low_confidence_STOP.html
+correct_low_confidence,42,20,STOP,STOP,0.3870145483303629,C4-CPz > 0.11,0.023702722969692225,results\explainability\ts_lr\lime\lime_correct_low_confidence_STOP.html
+error_high_confidence,58,1,CONFIRM,LEFT,0.9540867012646194,CP2-CP2 <= -0.46,0.23898281663226772,results\explainability\ts_lr\lime\lime_error_high_confidence_LEFT.html
+error_high_confidence,58,2,CONFIRM,LEFT,0.9540867012646194,CP4-CP4 <= -0.80,0.17623723021101242,results\explainability\ts_lr\lime\lime_error_high_confidence_LEFT.html
+error_high_confidence,58,3,CONFIRM,LEFT,0.9540867012646194,CPz-CPz <= -0.53,-0.11504527166914401,results\explainability\ts_lr\lime\lime_error_high_confidence_LEFT.html
+error_high_confidence,58,4,CONFIRM,LEFT,0.9540867012646194,C1-C1 <= -0.49,-0.09009486310081831,results\explainability\ts_lr\lime\lime_error_high_confidence_LEFT.html
+error_high_confidence,58,5,CONFIRM,LEFT,0.9540867012646194,P1-P1 <= -0.49,0.0720952655185093,results\explainability\ts_lr\lime\lime_error_high_confidence_LEFT.html
+error_high_confidence,58,6,CONFIRM,LEFT,0.9540867012646194,CP2-CP4 <= -0.16,0.0658255333501386,results\explainability\ts_lr\lime\lime_error_high_confidence_LEFT.html
+error_high_confidence,58,7,CONFIRM,LEFT,0.9540867012646194,Cz-CP4 > 0.14,0.05964146177566273,results\explainability\ts_lr\lime\lime_error_high_confidence_LEFT.html
+error_high_confidence,58,8,CONFIRM,LEFT,0.9540867012646194,CP1-CP1 <= -0.51,-0.059579761768813,results\explainability\ts_lr\lime\lime_error_high_confidence_LEFT.html
+error_high_confidence,58,9,CONFIRM,LEFT,0.9540867012646194,Cz-Cz <= -0.45,0.05232608499847585,results\explainability\ts_lr\lime\lime_error_high_confidence_LEFT.html
+error_high_confidence,58,10,CONFIRM,LEFT,0.9540867012646194,CP3-CP3 <= -0.82,-0.048671638468848095,results\explainability\ts_lr\lime\lime_error_high_confidence_LEFT.html
+error_high_confidence,58,11,CONFIRM,LEFT,0.9540867012646194,Cz-POz > 0.06,-0.04827594872470122,results\explainability\ts_lr\lime\lime_error_high_confidence_LEFT.html
+error_high_confidence,58,12,CONFIRM,LEFT,0.9540867012646194,CP4-P2 <= -0.14,-0.04516152616372812,results\explainability\ts_lr\lime\lime_error_high_confidence_LEFT.html
+error_high_confidence,58,13,CONFIRM,LEFT,0.9540867012646194,C3-CP2 <= -0.07,0.04373828291270909,results\explainability\ts_lr\lime\lime_error_high_confidence_LEFT.html
+error_high_confidence,58,14,CONFIRM,LEFT,0.9540867012646194,POz-POz <= -0.68,-0.04342979153689588,results\explainability\ts_lr\lime\lime_error_high_confidence_LEFT.html
+error_high_confidence,58,15,CONFIRM,LEFT,0.9540867012646194,CP3-CPz > 0.13,-0.041553444379665634,results\explainability\ts_lr\lime\lime_error_high_confidence_LEFT.html
+error_high_confidence,58,16,CONFIRM,LEFT,0.9540867012646194,-0.58 < Pz-Pz <= 0.13,-0.03681875243906096,results\explainability\ts_lr\lime\lime_error_high_confidence_LEFT.html
+error_high_confidence,58,17,CONFIRM,LEFT,0.9540867012646194,C2-C4 <= -0.14,0.03325321095667668,results\explainability\ts_lr\lime\lime_error_high_confidence_LEFT.html
+error_high_confidence,58,18,CONFIRM,LEFT,0.9540867012646194,C1-C6 > 0.09,-0.032997371588218936,results\explainability\ts_lr\lime\lime_error_high_confidence_LEFT.html
+error_high_confidence,58,19,CONFIRM,LEFT,0.9540867012646194,CPz-CP2 <= -0.10,0.030617340770042592,results\explainability\ts_lr\lime\lime_error_high_confidence_LEFT.html
+error_high_confidence,58,20,CONFIRM,LEFT,0.9540867012646194,FC3-FC3 <= -0.45,0.028853296476312622,results\explainability\ts_lr\lime\lime_error_high_confidence_LEFT.html

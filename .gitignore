@@ -1,0 +1,81 @@
+@"
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+.ipynb_checkpoints/
+
+# Environments
+.env
+.venv/
+venv/
+env/
+eeg-mi/
+.conda/
+
+# IDE / OS
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# MNE / MOABB downloaded datasets
+mne_data/
+MNE-bnci-data/
+**/mne_data/
+**/MNE-bnci-data/
+**/~bci/
+**/database/001-2014/
+
+# Raw / processed EEG data
+data/
+datasets/
+MOABB/
+processed/
+*.gdf
+*.edf
+*.fif
+*.set
+*.vhdr
+*.eeg
+*.mat
+*.npz
+*.npy
+
+# Models and checkpoints
+*.pt
+*.pth
+*.ckpt
+*.joblib
+*.pkl
+*.pickle
+*.h5
+
+# Archives
+*.zip
+*.tar
+*.tar.gz
+*.rar
+*.7z
+
+# Logs / temp
+*.log
+tmp/
+temp/
+
+# LaTeX build artifacts
+*.aux
+*.bbl
+*.blg
+*.fdb_latexmk
+*.fls
+*.out
+*.synctex.gz
+*.toc
+*.lof
+*.lot
+
+# Broken local git backups
+.git_broken_backup*/
+"@ | Set-Content -Encoding UTF8 .gitignore

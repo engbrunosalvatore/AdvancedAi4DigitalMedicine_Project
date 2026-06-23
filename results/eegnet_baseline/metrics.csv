@@ -1,0 +1,2 @@
+model,setting,n_train_internal,n_validation,n_test,best_epoch,test_loss,accuracy,balanced_accuracy,macro_f1,cohen_kappa,roc_auc_ovr_macro,roc_auc_ovr_weighted,validation_loss_at_best_loaded,validation_accuracy_at_best_loaded,validation_macro_f1_at_best_loaded,trainable_parameters
+EEGNet,pooled_cross_session,1944,648,2592,300,0.9927494952708115,0.595679012345679,0.595679012345679,0.594841899434101,0.4609053497942387,0.8327921382030178,0.8327921382030178,1.0095451216638824,0.5925925925925926,0.591950525261677,3444

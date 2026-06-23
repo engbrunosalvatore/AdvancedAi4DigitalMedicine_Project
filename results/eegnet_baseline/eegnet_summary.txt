@@ -1,0 +1,80 @@
+EEGNET BASELINE SUMMARY
+========================================================================
+
+Scope:
+- EEGNet-style deep learning baseline.
+- Fixed protocol: session 0train for training, session 1test for held-out testing.
+- Internal validation split used only for early stopping/checkpoint selection.
+- Held-out test evaluated once after training.
+
+Configuration:
+{
+  "data_path": "processed\\bciciv2a_preprocessed.npz",
+  "output_dir": "results\\eegnet_baseline",
+  "validation_size": 0.25,
+  "epochs": 300,
+  "patience": 40,
+  "batch_size": 64,
+  "learning_rate": 0.001,
+  "weight_decay": 0.0,
+  "dropout_rate": 0.5,
+  "F1": 8,
+  "D": 2,
+  "F2": 16,
+  "kernel_length": 64,
+  "pool1": 4,
+  "pool2": 8,
+  "max_norm": 1.0,
+  "random_state": 42,
+  "device": "auto",
+  "device_resolved": "cpu",
+  "command_names": [
+    "LEFT",
+    "RIGHT",
+    "STOP",
+    "CONFIRM"
+  ],
+  "n_channels": 22,
+  "n_samples": 1001,
+  "n_classes": 4
+}
+
+Trainable parameters: 3444
+
+Best validation epoch:
+epoch                      300.000000
+train_loss                   0.813397
+train_accuracy               0.665123
+train_balanced_accuracy      0.665123
+train_macro_f1               0.665086
+val_loss                     1.009545
+val_accuracy                 0.592593
+val_balanced_accuracy        0.592593
+val_macro_f1                 0.591951
+val_cohen_kappa              0.456790
+
+Held-out test metrics:
+{
+  "model": "EEGNet",
+  "setting": "pooled_cross_session",
+  "n_train_internal": 1944,
+  "n_validation": 648,
+  "n_test": 2592,
+  "best_epoch": 300,
+  "test_loss": 0.9927494952708115,
+  "accuracy": 0.595679012345679,
+  "balanced_accuracy": 0.595679012345679,
+  "macro_f1": 0.594841899434101,
+  "cohen_kappa": 0.4609053497942387,
+  "roc_auc_ovr_macro": 0.8327921382030178,
+  "roc_auc_ovr_weighted": 0.8327921382030178,
+  "validation_loss_at_best_loaded": 1.0095451216638824,
+  "validation_accuracy_at_best_loaded": 0.5925925925925926,
+  "validation_macro_f1_at_best_loaded": 0.591950525261677,
+  "trainable_parameters": 3444
+}
+
+Interpretation guidance:
+- Compare this result with Raw LR, FBCSP, MDM and TS-LR under the same split.
+- Deep learning may underperform classical EEG-specific methods if cross-session shift is strong.
+- Inspect training curves for overfitting.

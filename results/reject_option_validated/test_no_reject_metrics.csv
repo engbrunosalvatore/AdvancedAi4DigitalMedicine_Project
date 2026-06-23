@@ -1,0 +1,2 @@
+split,n_samples,accuracy,balanced_accuracy,macro_f1,cohen_kappa,mean_confidence,median_confidence
+heldout_test_no_reject,2592,0.5030864197530864,0.5030864197530864,0.4975544905058395,0.3374485596707819,0.7083583956927592,0.7137366419095479

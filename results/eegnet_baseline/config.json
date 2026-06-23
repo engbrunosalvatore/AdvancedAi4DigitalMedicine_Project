@@ -1,0 +1,30 @@
+{
+  "data_path": "processed\\bciciv2a_preprocessed.npz",
+  "output_dir": "results\\eegnet_baseline",
+  "validation_size": 0.25,
+  "epochs": 300,
+  "patience": 40,
+  "batch_size": 64,
+  "learning_rate": 0.001,
+  "weight_decay": 0.0,
+  "dropout_rate": 0.5,
+  "F1": 8,
+  "D": 2,
+  "F2": 16,
+  "kernel_length": 64,
+  "pool1": 4,
+  "pool2": 8,
+  "max_norm": 1.0,
+  "random_state": 42,
+  "device": "auto",
+  "device_resolved": "cpu",
+  "command_names": [
+    "LEFT",
+    "RIGHT",
+    "STOP",
+    "CONFIRM"
+  ],
+  "n_channels": 22,
+  "n_samples": 1001,
+  "n_classes": 4
+}

@@ -1,0 +1,13 @@
+feature_name,band,band_family,csp_component,mutual_information_score,pattern_file,pattern_l1_norm,pattern_l2_norm,top_channel,top_channel_abs_weight
+band_20_24_csp_2,20-24 Hz,beta,2,0.0528784954291126,results\baseline_fbcsp\pooled\csp_patterns\patterns_band_20_24.npy,4.619641314155847,1.2631421415045647,C3,0.5793820675065435
+band_8_12_csp_0,8-12 Hz,mu,0,0.0519058682556829,results\baseline_fbcsp\pooled\csp_patterns\patterns_band_8_12.npy,17.63828279113243,5.114154221279877,CP4,2.9897486731550096
+band_20_24_csp_1,20-24 Hz,beta,1,0.0390352359379901,results\baseline_fbcsp\pooled\csp_patterns\patterns_band_20_24.npy,4.772756329419293,1.1562763482499057,CP4,0.5049931662818411
+band_20_24_csp_0,20-24 Hz,beta,0,0.0369653171859862,results\baseline_fbcsp\pooled\csp_patterns\patterns_band_20_24.npy,4.902650977732037,1.5624128155541004,CP3,0.9446916746211832
+band_16_20_csp_1,16-20 Hz,beta,1,0.0357864397214657,results\baseline_fbcsp\pooled\csp_patterns\patterns_band_16_20.npy,5.3496889992845365,1.577134905014393,CP4,0.9503584827145258
+band_12_16_csp_1,12-16 Hz,mu_beta_transition,1,0.0337722868207017,results\baseline_fbcsp\pooled\csp_patterns\patterns_band_12_16.npy,6.931681764722983,1.9462635869701,CP3,1.0835176143924277
+band_24_28_csp_2,24-28 Hz,beta,2,0.0326286051928486,results\baseline_fbcsp\pooled\csp_patterns\patterns_band_24_28.npy,4.668458020725685,1.2044441776465555,C3,0.5641361297883049
+band_12_16_csp_3,12-16 Hz,mu_beta_transition,3,0.0301534307605404,results\baseline_fbcsp\pooled\csp_patterns\patterns_band_12_16.npy,4.906564192555811,1.4139322489172381,C3,0.8167298177460075
+band_16_20_csp_3,16-20 Hz,beta,3,0.0296718701331837,results\baseline_fbcsp\pooled\csp_patterns\patterns_band_16_20.npy,4.251783599107054,1.0334156657201665,CP2,0.4478049795377565
+band_16_20_csp_2,16-20 Hz,beta,2,0.0290205760808572,results\baseline_fbcsp\pooled\csp_patterns\patterns_band_16_20.npy,7.296064446628536,2.023315958589798,CP3,0.9975811366629801
+band_28_30_csp_1,28-30 Hz,beta,1,0.0288297250579878,results\baseline_fbcsp\pooled\csp_patterns\patterns_band_28_30.npy,1.1404334398181544,0.27895207076904976,C4,0.1132828017446591
+band_8_12_csp_1,8-12 Hz,mu,1,0.0285114389018743,results\baseline_fbcsp\pooled\csp_patterns\patterns_band_8_12.npy,10.203987922223074,2.6054844985249686,CPz,0.9567858947103104

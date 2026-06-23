@@ -1,0 +1,24 @@
+{
+  "data_path": "processed\\bciciv2a_csp_ready.npz",
+  "output_dir": "results\\reject_option_validated",
+  "validation_size": 0.25,
+  "target_accepted_accuracy": 0.75,
+  "min_coverage": 0.1,
+  "threshold_min": 0.25,
+  "threshold_max": 0.95,
+  "threshold_step": 0.025,
+  "n_bins": 10,
+  "random_state": 42,
+  "covariance_estimator": "oas",
+  "metric": "riemann",
+  "logistic_c": 1.0,
+  "logistic_max_iter": 3000,
+  "command_names": [
+    "LEFT",
+    "RIGHT",
+    "STOP",
+    "CONFIRM"
+  ],
+  "chosen_threshold": 0.675,
+  "selection_reason": "Selected on validation: maximum coverage among thresholds with accepted_accuracy >= 0.750 and coverage >= 0.100."
+}

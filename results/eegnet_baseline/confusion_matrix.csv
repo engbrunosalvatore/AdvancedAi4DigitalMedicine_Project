@@ -1,0 +1,5 @@
+,pred_LEFT,pred_RIGHT,pred_STOP,pred_CONFIRM
+true_LEFT,412,97,96,43
+true_RIGHT,97,430,86,35
+true_STOP,83,80,366,119
+true_CONFIRM,91,86,135,336

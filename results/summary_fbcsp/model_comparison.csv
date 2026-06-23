@@ -1,0 +1,4 @@
+model,setting,accuracy,balanced_accuracy,macro_f1,cohen_kappa,roc_auc_ovr_macro
+Raw flatten + Logistic Regression,pooled cross-session,,,,,
+FBCSP + MI + LDA,pooled cross-session,0.39891975308641975,0.3989197530864197,0.3914732075064453,0.19855967078189296,0.6631267702458974
+FBCSP + MI + LDA,subject-wise cross-session,0.6068672839506173,0.6068672839506173,0.6079115632183736,0.47582304526748975,0.853248004305746

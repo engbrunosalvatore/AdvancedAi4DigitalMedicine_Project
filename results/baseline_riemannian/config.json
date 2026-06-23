@@ -1,0 +1,34 @@
+{
+    "data_path": "processed\\bciciv2a_csp_ready.npz",
+    "mode": "both",
+    "models": "both",
+    "config": {
+        "covariance_estimator": "oas",
+        "metric": "riemann",
+        "logistic_c": 1.0,
+        "logistic_max_iter": 3000,
+        "random_state": 42
+    },
+    "class_names": [
+        "left_hand",
+        "right_hand",
+        "feet",
+        "tongue"
+    ],
+    "command_names": [
+        "LEFT",
+        "RIGHT",
+        "STOP",
+        "CONFIRM"
+    ],
+    "X_train_shape": [
+        2592,
+        22,
+        1001
+    ],
+    "X_test_shape": [
+        2592,
+        22,
+        1001
+    ]
+}

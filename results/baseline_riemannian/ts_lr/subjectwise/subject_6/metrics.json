@@ -1,0 +1,73 @@
+{
+    "accuracy": 0.5763888888888888,
+    "balanced_accuracy": 0.5763888888888888,
+    "macro_f1": 0.5706599290549764,
+    "cohen_kappa": 0.43518518518518523,
+    "classification_report": {
+        "left_hand -> LEFT": {
+            "precision": 0.5,
+            "recall": 0.6666666666666666,
+            "f1-score": 0.5714285714285714,
+            "support": 72.0
+        },
+        "right_hand -> RIGHT": {
+            "precision": 0.6136363636363636,
+            "recall": 0.375,
+            "f1-score": 0.46551724137931033,
+            "support": 72.0
+        },
+        "feet -> STOP": {
+            "precision": 0.6233766233766234,
+            "recall": 0.6666666666666666,
+            "f1-score": 0.6442953020134228,
+            "support": 72.0
+        },
+        "tongue -> CONFIRM": {
+            "precision": 0.6056338028169014,
+            "recall": 0.5972222222222222,
+            "f1-score": 0.6013986013986014,
+            "support": 72.0
+        },
+        "accuracy": 0.5763888888888888,
+        "macro avg": {
+            "precision": 0.5856616974574721,
+            "recall": 0.5763888888888888,
+            "f1-score": 0.5706599290549764,
+            "support": 288.0
+        },
+        "weighted avg": {
+            "precision": 0.5856616974574721,
+            "recall": 0.5763888888888888,
+            "f1-score": 0.5706599290549765,
+            "support": 288.0
+        }
+    },
+    "confusion_matrix": [
+        [
+            48,
+            6,
+            7,
+            11
+        ],
+        [
+            23,
+            27,
+            15,
+            7
+        ],
+        [
+            11,
+            3,
+            48,
+            10
+        ],
+        [
+            14,
+            8,
+            7,
+            43
+        ]
+    ],
+    "roc_auc_ovr_macro": 0.8171778549382717,
+    "roc_auc_ovr_weighted": 0.8171778549382717
+}

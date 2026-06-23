@@ -1,0 +1,10 @@
+                   precision    recall  f1-score   support
+
+  left_hand->LEFT       0.57      0.51      0.54        72
+right_hand->RIGHT       0.63      0.75      0.68        72
+       feet->STOP       0.59      0.57      0.58        72
+  tongue->CONFIRM       0.60      0.57      0.59        72
+
+         accuracy                           0.60       288
+        macro avg       0.60      0.60      0.60       288
+     weighted avg       0.60      0.60      0.60       288

@@ -1,0 +1,46 @@
+CLASSICAL MODEL COMPARISON SUMMARY
+========================================================================
+
+Protocol:
+- Upstream evaluations use session 0train for training and session 1test as held-out test.
+- This script only reads saved results; it does not train, tune, or select thresholds.
+
+Pooled cross-session comparison:
+           model evaluation_mode  accuracy  balanced_accuracy  macro_f1  cohen_kappa  roc_auc_ovr_macro
+          Raw LR          pooled    0.2743             0.2743    0.2744       0.0324                NaN
+FBCSP + MI + LDA          pooled    0.3989             0.3989    0.3915       0.1986             0.6631
+  Riemannian MDM          pooled    0.3553             0.3553    0.3294       0.1404             0.6012
+Riemannian TS-LR          pooled    0.5031             0.5031    0.4976       0.3374             0.7717
+
+Subject-wise cross-session comparison:
+           model evaluation_mode  accuracy  balanced_accuracy  macro_f1  cohen_kappa  roc_auc_ovr_macro
+FBCSP + MI + LDA     subjectwise    0.6069             0.6069    0.6079       0.4758             0.8532
+  Riemannian MDM     subjectwise    0.5772             0.5772    0.5769       0.4362             0.8128
+Riemannian TS-LR     subjectwise    0.6709             0.6709    0.6705       0.5612             0.8962
+
+Best aggregate models:
+- Pooled: Riemannian TS-LR (accuracy=0.5031, macro_f1=0.4976)
+- Subject-wise: Riemannian TS-LR (accuracy=0.6709, macro_f1=0.6705)
+
+Most difficult subjects by mean accuracy across FBCSP, MDM, and TS-LR:
+ subject  difficulty_rank  mean_accuracy  std_accuracy  min_accuracy  max_accuracy  mean_macro_f1  mean_roc_auc_ovr_macro
+       5                1         0.4051        0.0644        0.3438        0.4722         0.4000                  0.6846
+       6                2         0.4931        0.0751        0.4306        0.5764         0.4796                  0.7376
+       2                3         0.5428        0.0390        0.5000        0.5764         0.4961                  0.8040
+
+Best model by subject:
+ subject       best_model  accuracy  macro_f1  cohen_kappa  roc_auc_ovr_macro
+       1 Riemannian TS-LR    0.8125    0.8135       0.7500             0.9643
+       2 Riemannian TS-LR    0.5764    0.5456       0.4352             0.8278
+       3 Riemannian TS-LR    0.8264    0.8215       0.7685             0.9726
+       4 Riemannian TS-LR    0.6285    0.6187       0.5046             0.8986
+       5 Riemannian TS-LR    0.4722    0.4672       0.2963             0.7589
+       6 Riemannian TS-LR    0.5764    0.5707       0.4352             0.8172
+       7 Riemannian TS-LR    0.6875    0.6539       0.5833             0.9583
+       8   Riemannian MDM    0.7049    0.6955       0.6065             0.9172
+       9 Riemannian TS-LR    0.7639    0.7681       0.6852             0.9416
+
+Interpretation notes:
+- Subject-wise models outperform pooled models, supporting strong subject-specific MI patterns.
+- Riemannian TS-LR is the best classical model in the current saved results.
+- Subjects with low mean accuracy should be prioritized in robustness, reject-option, and personalization analyses.

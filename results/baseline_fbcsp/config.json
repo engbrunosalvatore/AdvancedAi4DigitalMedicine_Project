@@ -1,0 +1,48 @@
+{
+    "data_path": "processed\\bciciv2a_csp_ready.npz",
+    "output_dir": "results\\baseline_fbcsp",
+    "sfreq": 250.0,
+    "bands": [
+        [
+            8.0,
+            12.0
+        ],
+        [
+            12.0,
+            16.0
+        ],
+        [
+            16.0,
+            20.0
+        ],
+        [
+            20.0,
+            24.0
+        ],
+        [
+            24.0,
+            28.0
+        ],
+        [
+            28.0,
+            30.0
+        ]
+    ],
+    "n_csp_components": 4,
+    "k_features": 12,
+    "filter_order": 4,
+    "random_state": 42,
+    "class_names": [
+        "left_hand",
+        "right_hand",
+        "feet",
+        "tongue"
+    ],
+    "command_names": [
+        "LEFT",
+        "RIGHT",
+        "STOP",
+        "CONFIRM"
+    ],
+    "methodological_reference": "Ang et al., 2012 - Filter Bank Common Spatial Pattern Algorithm on BCI Competition IV Datasets 2a and 2b"
+}

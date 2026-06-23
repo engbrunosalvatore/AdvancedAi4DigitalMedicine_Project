@@ -1,0 +1,13 @@
+rank,feature_name,mutual_information_score,selected,band_low_hz,band_high_hz,band,band_family,csp_component
+1,band_20_24_csp_2,0.0528784954291126,True,20,24,20-24 Hz,beta,2
+2,band_8_12_csp_0,0.0519058682556829,True,8,12,8-12 Hz,mu,0
+3,band_20_24_csp_1,0.0390352359379901,True,20,24,20-24 Hz,beta,1
+4,band_20_24_csp_0,0.0369653171859862,True,20,24,20-24 Hz,beta,0
+5,band_16_20_csp_1,0.0357864397214657,True,16,20,16-20 Hz,beta,1
+6,band_12_16_csp_1,0.0337722868207017,True,12,16,12-16 Hz,mu_beta_transition,1
+7,band_24_28_csp_2,0.0326286051928486,True,24,28,24-28 Hz,beta,2
+8,band_12_16_csp_3,0.0301534307605404,True,12,16,12-16 Hz,mu_beta_transition,3
+9,band_16_20_csp_3,0.0296718701331837,True,16,20,16-20 Hz,beta,3
+10,band_16_20_csp_2,0.0290205760808572,True,16,20,16-20 Hz,beta,2
+11,band_28_30_csp_1,0.0288297250579878,True,28,30,28-30 Hz,beta,1
+12,band_8_12_csp_1,0.0285114389018743,True,8,12,8-12 Hz,mu,1

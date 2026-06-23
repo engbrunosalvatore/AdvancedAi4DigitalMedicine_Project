@@ -1,0 +1,151 @@
+EXPLAINABILITY ANALYSIS SUMMARY
+========================================================================
+
+Scope:
+- Reads saved artifacts only; no training, tuning, or threshold selection is performed.
+- Explanations describe model behavior and feature usage, not causal brain mechanisms.
+- SHAP/LIME, when enabled, are applied to final tangent-space features, not raw EEG samples.
+
+FBCSP native explainability:
+- Total FBCSP features: 24.
+- Selected FBCSP features: 12.
+
+Top selected FBCSP features:
+ rank     feature_name     band        band_family  csp_component  mutual_information_score
+    1 band_20_24_csp_2 20-24 Hz               beta              2                  0.052878
+    2  band_8_12_csp_0  8-12 Hz                 mu              0                  0.051906
+    3 band_20_24_csp_1 20-24 Hz               beta              1                  0.039035
+    4 band_20_24_csp_0 20-24 Hz               beta              0                  0.036965
+    5 band_16_20_csp_1 16-20 Hz               beta              1                  0.035786
+    6 band_12_16_csp_1 12-16 Hz mu_beta_transition              1                  0.033772
+    7 band_24_28_csp_2 24-28 Hz               beta              2                  0.032629
+    8 band_12_16_csp_3 12-16 Hz mu_beta_transition              3                  0.030153
+    9 band_16_20_csp_3 16-20 Hz               beta              3                  0.029672
+   10 band_16_20_csp_2 16-20 Hz               beta              2                  0.029021
+   11 band_28_30_csp_1 28-30 Hz               beta              1                  0.028830
+   12  band_8_12_csp_1  8-12 Hz                 mu              1                  0.028511
+
+FBCSP band importance:
+ rank     band  band_low_hz  band_high_hz        band_family  n_features  n_selected  selected_fraction  mean_mi_all  max_mi_all  selected_total_mi  selected_mean_mi  selected_max_mi
+    1 20-24 Hz           20            24               beta           4           3           0.750000     0.038415    0.052878           0.128879          0.042960         0.052878
+    2 16-20 Hz           16            20               beta           4           3           0.750000     0.025039    0.035786           0.094479          0.031493         0.035786
+    3  8-12 Hz            8            12                 mu           4           2           0.500000     0.028725    0.051906           0.080417          0.040209         0.051906
+    4 12-16 Hz           12            16 mu_beta_transition           4           2           0.500000     0.022640    0.033772           0.063926          0.031963         0.033772
+    5 24-28 Hz           24            28               beta           4           1           0.250000     0.019126    0.032629           0.032629          0.032629         0.032629
+    6 28-30 Hz           28            30               beta           4           1           0.250000     0.009191    0.028830           0.028830          0.028830         0.028830
+
+FBCSP mu/beta family summary:
+ rank        band_family  n_features  n_selected  selected_fraction  selected_total_mi  selected_mean_mi  mean_mi_all
+    1               beta          16           8           0.500000           0.284816          0.035602     0.022942
+    2                 mu           4           2           0.500000           0.080417          0.040209     0.028725
+    3 mu_beta_transition           4           2           0.500000           0.063926          0.031963     0.022640
+
+Saved CSP pattern arrays were usable for 12 selected features.
+Top channels from saved CSP patterns:
+ rank channel  abs_pattern_weight  normalized_abs_pattern_weight  mi_weighted_abs_pattern
+    1     CP4            5.699389                       0.749048                 0.246833
+    2      C3            5.450325                       0.972071                 0.197837
+    3      P2            4.495326                       0.581152                 0.174948
+    4     CP2            4.471167                       0.582233                 0.174940
+    5      C4            3.861020                       0.522118                 0.168393
+    6      C6            3.671637                       0.493736                 0.159384
+    7     CP3            4.727402                       0.793717                 0.158649
+    8      Pz            3.775089                       0.494272                 0.138603
+    9      C1            3.793279                       0.653985                 0.137100
+   10     FC3            3.413141                       0.649200                 0.132556
+   11      P1            3.754030                       0.550689                 0.132028
+   12     FC1            3.114413                       0.568858                 0.122307
+
+TS-LR native explainability:
+- Logistic Regression coefficients were extracted in tangent space.
+- Tangent features were mapped to upper-triangular channel-pair labels.
+- These are tangent-space coordinates, not raw covariances or causal connectivity.
+
+Top TS-LR channel-pair features:
+ rank  feature_index feature_name channel_i channel_j  is_diagonal  mean_abs_coefficient
+    1            232      CP2-CP2       CP2       CP2         True              1.141071
+    2            225      CPz-CPz       CPz       CPz         True              1.081643
+    3            188        C4-C6        C4        C6        False              1.069892
+    4            140       C3-CP1        C3       CP1        False              1.010365
+    5            162        Cz-Cz        Cz        Cz         True              0.990291
+    6            134        C3-C1        C3        C1        False              0.902653
+    7            168       Cz-CPz        Cz       CPz        False              0.872228
+    8            166       Cz-CP3        Cz       CP3        False              0.850089
+    9             63      FCz-FCz       FCz       FCz         True              0.845372
+   10             75      FCz-CPz       FCz       CPz        False              0.839995
+   11            184        C2-Pz        C2        Pz        False              0.802346
+   12             54      FC1-CP3       FC1       CP3        False              0.751150
+
+Top TS-LR channels:
+ rank channel  sum_pair_importance  diagonal_importance  normalized_sum_pair_importance
+    1      Cz            10.128399             0.990291                        0.053991
+    2     CP1             9.764361             0.614266                        0.052050
+    3      C1             9.606201             0.608503                        0.051207
+    4     CPz             9.416613             1.081643                        0.050196
+    5     CP3             9.321057             0.496409                        0.049687
+    6      C2             9.316420             0.433706                        0.049662
+    7     CP4             9.312206             0.704164                        0.049640
+    8     CP2             8.908774             1.141071                        0.047489
+    9      P2             8.768272             0.446241                        0.046740
+   10      C3             8.514992             0.471667                        0.045390
+   11      C4             8.469151             0.617571                        0.045146
+   12      P1             8.356917             0.466637                        0.044548
+
+SHAP/LIME status:
+- SHAP completed for TS-LR tangent-space features.
+- Generated colorful SHAP beeswarm plots in results\explainability\ts_lr\shap.
+- LIME completed for TS-LR tangent-space features.
+
+Top global SHAP features:
+ rank  feature_index feature_name  mean_abs_shap  max_abs_shap
+    1            225      CPz-CPz       0.634602      1.269204
+    2            232      CP2-CP2       0.611073      1.085437
+    3            162        Cz-Cz       0.547890      1.095779
+    4            187        C4-C4       0.498950      0.997899
+    5            238      CP4-CP4       0.454965      0.815133
+    6            208      CP3-CP3       0.403370      0.806739
+    7            252      POz-POz       0.386359      0.597243
+    8            133        C3-C3       0.372265      0.636084
+    9            217      CP1-CP1       0.346255      0.692509
+   10             63      FCz-FCz       0.343804      0.687609
+   11            148        C1-C1       0.331412      0.532001
+   12            247        Pz-Pz       0.281468      0.562936
+
+Top SHAP local example rows:
+           example_type  example_index_within_explained_subset  rank true_command pred_command  confidence feature_name  feature_value  shap_value_for_predicted_class  abs_shap_value
+correct_high_confidence                                     24     1      CONFIRM      CONFIRM    0.997348      CP2-CP2       0.796690                        1.537940        1.537940
+correct_high_confidence                                     24     2      CONFIRM      CONFIRM    0.997348      FC3-FC3       0.775783                       -0.804110        0.804110
+correct_high_confidence                                     24     3      CONFIRM      CONFIRM    0.997348       P2-POz       0.683638                       -0.683003        0.683003
+correct_high_confidence                                     24     4      CONFIRM      CONFIRM    0.997348        C3-C1       0.387129                        0.555832        0.555832
+correct_high_confidence                                     24     5      CONFIRM      CONFIRM    0.997348       C2-CP2       0.443198                        0.467778        0.467778
+correct_high_confidence                                     24     6      CONFIRM      CONFIRM    0.997348        C3-C3       0.937369                        0.388839        0.388839
+correct_high_confidence                                     24     7      CONFIRM      CONFIRM    0.997348        C5-C3      -0.320450                        0.378052        0.378052
+correct_high_confidence                                     24     8      CONFIRM      CONFIRM    0.997348       C1-CP3       0.613470                        0.377726        0.377726
+correct_high_confidence                                     24     9      CONFIRM      CONFIRM    0.997348      CPz-CPz       0.721684                        0.346443        0.346443
+correct_high_confidence                                     24    10      CONFIRM      CONFIRM    0.997348        C4-C6       0.178674                       -0.344720        0.344720
+correct_high_confidence                                     24    11      CONFIRM      CONFIRM    0.997348       CP2-P2       0.575338                       -0.342260        0.342260
+correct_high_confidence                                     24    12      CONFIRM      CONFIRM    0.997348        P1-Pz       0.456099                       -0.333234        0.333234
+correct_high_confidence                                     24    13      CONFIRM      CONFIRM    0.997348       C3-CP3       0.447401                        0.301053        0.301053
+correct_high_confidence                                     24    14      CONFIRM      CONFIRM    0.997348      CP3-CP1       0.538671                        0.294064        0.294064
+correct_high_confidence                                     24    15      CONFIRM      CONFIRM    0.997348      CP1-CP1       0.550520                        0.290346        0.290346
+
+Top LIME local example rows:
+           example_type  example_index_within_explained_subset  rank true_command pred_command  confidence             lime_rule  lime_weight_for_predicted_class                                                                   html_file
+correct_high_confidence                                     24     1      CONFIRM      CONFIRM    0.997348        CP2-CP2 > 0.40                         0.253285 results\explainability\ts_lr\lime\lime_correct_high_confidence_CONFIRM.html
+correct_high_confidence                                     24     2      CONFIRM      CONFIRM    0.997348          C3-C3 > 0.47                         0.087800 results\explainability\ts_lr\lime\lime_correct_high_confidence_CONFIRM.html
+correct_high_confidence                                     24     3      CONFIRM      CONFIRM    0.997348        FC3-FC3 > 0.39                        -0.076007 results\explainability\ts_lr\lime\lime_correct_high_confidence_CONFIRM.html
+correct_high_confidence                                     24     4      CONFIRM      CONFIRM    0.997348          C3-C1 > 0.15                         0.074582 results\explainability\ts_lr\lime\lime_correct_high_confidence_CONFIRM.html
+correct_high_confidence                                     24     5      CONFIRM      CONFIRM    0.997348          P1-P1 > 0.38                         0.070779 results\explainability\ts_lr\lime\lime_correct_high_confidence_CONFIRM.html
+correct_high_confidence                                     24     6      CONFIRM      CONFIRM    0.997348        CPz-CPz > 0.58                         0.065692 results\explainability\ts_lr\lime\lime_correct_high_confidence_CONFIRM.html
+correct_high_confidence                                     24     7      CONFIRM      CONFIRM    0.997348        CP4-CP4 > 0.45                         0.064012 results\explainability\ts_lr\lime\lime_correct_high_confidence_CONFIRM.html
+correct_high_confidence                                     24     8      CONFIRM      CONFIRM    0.997348          C2-C2 > 0.44                         0.063889 results\explainability\ts_lr\lime\lime_correct_high_confidence_CONFIRM.html
+correct_high_confidence                                     24     9      CONFIRM      CONFIRM    0.997348          C4-C6 > 0.17                        -0.060598 results\explainability\ts_lr\lime\lime_correct_high_confidence_CONFIRM.html
+correct_high_confidence                                     24    10      CONFIRM      CONFIRM    0.997348          C1-C1 > 0.47                         0.057553 results\explainability\ts_lr\lime\lime_correct_high_confidence_CONFIRM.html
+correct_high_confidence                                     24    11      CONFIRM      CONFIRM    0.997348         P2-POz > 0.16                        -0.047229 results\explainability\ts_lr\lime\lime_correct_high_confidence_CONFIRM.html
+correct_high_confidence                                     24    12      CONFIRM      CONFIRM    0.997348        FC3-CP3 > 0.14                         0.046777 results\explainability\ts_lr\lime\lime_correct_high_confidence_CONFIRM.html
+correct_high_confidence                                     24    13      CONFIRM      CONFIRM    0.997348 -0.04 < Cz-Cz <= 0.43                        -0.043925 results\explainability\ts_lr\lime\lime_correct_high_confidence_CONFIRM.html
+correct_high_confidence                                     24    14      CONFIRM      CONFIRM    0.997348        C5-C3 <= -0.07                         0.043756 results\explainability\ts_lr\lime\lime_correct_high_confidence_CONFIRM.html
+correct_high_confidence                                     24    15      CONFIRM      CONFIRM    0.997348          P1-P2 > 0.11                         0.043658 results\explainability\ts_lr\lime\lime_correct_high_confidence_CONFIRM.html
+
+Warnings/notes:
+- None.
