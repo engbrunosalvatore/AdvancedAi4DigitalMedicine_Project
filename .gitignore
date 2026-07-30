@@ -1,4 +1,4 @@
-@"
+@'
 # Python
 __pycache__/
 *.py[cod]
@@ -6,33 +6,43 @@ __pycache__/
 *.pyd
 .ipynb_checkpoints/
 
-# Environments
+# Virtual environments
 .env
+.env.*
 .venv/
 venv/
 env/
 eeg-mi/
 .conda/
 
-# IDE / OS
-.DS_Store
-Thumbs.db
+# IDE and operating system
 .vscode/
 .idea/
+.DS_Store
+Thumbs.db
 
-# MNE / MOABB downloaded datasets
-mne_data/
-MNE-bnci-data/
+# Local diagnostic files
+git-diagnostic.txt
+
+# Accidental local path copied inside the project
+/C-/
+
+# Downloaded datasets
+/data/
+/datasets/
+/MOABB/
+/mne_data/
+/MNE-bnci-data/
+/processed/
+/ssvep_processed/
+/ssvep_processed_*/
+
 **/mne_data/
 **/MNE-bnci-data/
 **/~bci/
 **/database/001-2014/
 
-# Raw / processed EEG data
-data/
-datasets/
-MOABB/
-processed/
+# EEG and numerical data
 *.gdf
 *.edf
 *.fif
@@ -52,17 +62,21 @@ processed/
 *.pickle
 *.h5
 
+# Generated results
+/results/
+/figures/
+
+# Logs and temporary files
+*.log
+tmp/
+temp/
+
 # Archives
 *.zip
 *.tar
 *.tar.gz
 *.rar
 *.7z
-
-# Logs / temp
-*.log
-tmp/
-temp/
 
 # LaTeX build artifacts
 *.aux
@@ -76,6 +90,6 @@ temp/
 *.lof
 *.lot
 
-# Broken local git backups
+# Broken Git backups
 .git_broken_backup*/
-"@ | Set-Content -Encoding UTF8 .gitignore
+'@ | Set-Content -LiteralPath ".gitignore" -Encoding UTF8
