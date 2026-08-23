@@ -1,54 +1,69 @@
-# ======================================================================
-# 4-SPLIT AND PREPROCESS FOR BCI COMPETITION IV-2a
-# ======================================================================
-# Questo script:
-# 1. carica il dataset BNCI2014_001 tramite MOABB
-# 2. costruisce il DataFrame dei metadata
-# 3. separa i trial in TRAIN e TEST usando la colonna "session"
-# 4. codifica le classi con una mappatura fissa
-# 5. associa le classi a comandi discreti ad alto livello
-# 6. salva una versione RAW dello split cross-session
-# 7. salva una versione CSP-friendly senza standardizzazione sample-wise
-# 8. salva una versione preprocessata standardizzata per baseline raw/deep
-# 9. salva i metadata sia come CSV sia dentro i file .npz
-#
-# Obiettivo:
-# creare una base pulita e riproducibile per i modelli successivi:
-# - 5-baseline_simple.py usa processed/bciciv2a_preprocessed.npz
-# - 6-baseline_fbcsp.py / riemannian possono usare processed/bciciv2a_csp_ready.npz
-# ======================================================================
+#!/usr/bin/env python3
+"""
+Canonical Motor Imagery data preparation for BNCI2014_001.
 
+The script creates one non-standardized EEG artifact containing all subjects,
+sessions and trials, together with explicit cross-session indices and subject
+groups for later LOSO evaluation.
+
+No train-dependent transformation is fitted here. Scaling, CSP, feature
+selection, covariance reference points, calibration and model fitting must be
+performed inside the relevant training split by downstream scripts.
+
+Default output:
+    results_new/preprocessing/bnci2014_001/
+
+Cluster example:
+    python 4-split_and_preprocess.py --strict
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import platform
+import subprocess
+import sys
+from datetime import datetime, timezone
+from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pandas as pd
-
 from moabb.datasets import BNCI2014_001
 from moabb.paradigms import MotorImagery
 
-from mne.filter import filter_data
 
+# ---------------------------------------------------------------------------
+# Canonical configuration
+# ---------------------------------------------------------------------------
 
-# ----------------------------------------------------------------------
-# PARAMETRI GLOBALI
-# ----------------------------------------------------------------------
+N_CLASSES = 4
+FMIN_HZ = 8.0
+FMAX_HZ = 30.0
 
-# Frequenza di campionamento del dataset BCI Competition IV Dataset 2a.
-SFREQ = 250.0
+EXPECTED_SHAPE = (5184, 22, 1001)
+EXPECTED_SFREQ_HZ = 250.0
+EXPECTED_SUBJECTS = list(range(1, 10))
+EXPECTED_SESSIONS = ["0train", "1test"]
+EXPECTED_CHANNEL_NAMES = [
+    "Fz",
+    "FC3", "FC1", "FCz", "FC2", "FC4",
+    "C5", "C3", "C1", "Cz", "C2", "C4", "C6",
+    "CP3", "CP1", "CPz", "CP2", "CP4",
+    "P1", "Pz", "P2", "POz",
+]
 
-# Ordine fisso delle classi.
-# Mantenerlo fisso è essenziale per avere risultati riproducibili.
+LABEL_ORDER = ["left_hand", "right_hand", "feet", "tongue"]
 LABEL_TO_INT = {
     "left_hand": 0,
     "right_hand": 1,
     "feet": 2,
     "tongue": 3,
 }
-
-INT_TO_LABEL = {v: k for k, v in LABEL_TO_INT.items()}
-
-# Mapping semantico per il framing di command selection assistiva.
-# Questi NON sono controlli low-level continui, ma comandi discreti high-level.
 LABEL_TO_COMMAND = {
     "left_hand": "LEFT",
     "right_hand": "RIGHT",
@@ -56,537 +71,859 @@ LABEL_TO_COMMAND = {
     "tongue": "CONFIRM",
 }
 
-# Nomi canali standard del BCI Competition IV Dataset 2a.
-# Servono per interpretability successiva: CSP patterns, topomap, channel reduction.
-CHANNEL_NAMES_2A = np.array([
-    "Fz",
-    "FC3", "FC1", "FCz", "FC2", "FC4",
-    "C5", "C3", "C1", "Cz", "C2", "C4", "C6",
-    "CP3", "CP1", "CPz", "CP2", "CP4",
-    "P1", "Pz", "P2", "POz",
-])
+DEFAULT_OUTPUT_DIR = (
+    Path("results_new") / "preprocessing" / "bnci2014_001"
+)
+DEFAULT_INVENTORY_MANIFEST = (
+    Path("results_new")
+    / "dataset_inventory"
+    / "bnci2014_001"
+    / "dataset_manifest.json"
+)
 
-CLASS_NAMES = np.array([INT_TO_LABEL[i] for i in range(len(INT_TO_LABEL))])
-COMMAND_NAMES = np.array([LABEL_TO_COMMAND[label] for label in CLASS_NAMES])
-
-# Band-pass largo usato come base fisiologica per Motor Imagery.
-# Mu e beta sono le bande principali per ERD/ERS in MI.
-APPLY_BANDPASS = True
-FMIN = 8.0
-FMAX = 30.0
-
-# Standardizzazione per la versione usata dalla baseline raw-flatten/deep.
-# Non viene applicata alla versione CSP-ready perché CSP/Riemannian lavorano
-# sulla struttura di covarianza spaziale dei canali.
-APPLY_STANDARDIZATION = True
-
-# Cartella di output.
-OUTPUT_DIR = Path("processed")
-
-# File prodotti dallo script.
-RAW_SPLIT_FILENAME = "bciciv2a_split_raw.npz"
-CSP_READY_FILENAME = "bciciv2a_csp_ready.npz"
-PREPROCESSED_FILENAME = "bciciv2a_preprocessed.npz"
+DATASET_FILENAME = "bciciv2a_canonical_epochs_8_30.npz"
+METADATA_FILENAME = "metadata_all_trials.csv"
+SPLIT_SUMMARY_FILENAME = "cross_session_split_summary.csv"
+COUNT_TABLE_FILENAME = "subject_session_class_counts.csv"
+CHECKS_FILENAME = "validation_checks.csv"
+MANIFEST_FILENAME = "preprocessing_manifest.json"
 
 
-# ----------------------------------------------------------------------
-# FUNZIONE: CARICAMENTO DEL DATASET
-# ----------------------------------------------------------------------
-def load_dataset():
-    """
-    Carica il dataset BNCI2014_001 tramite MOABB.
+# ---------------------------------------------------------------------------
+# CLI and provenance utilities
+# ---------------------------------------------------------------------------
 
-    Returns
-    -------
-    X : np.ndarray
-        Array dei trial con shape (n_trials, n_channels, n_samples).
-    y : np.ndarray
-        Array delle etichette testuali.
-    df : pd.DataFrame
-        Metadata del dataset con colonna aggiuntiva 'label'.
-    """
-
-    print("Loading BNCI2014_001 with MOABB...")
-
-    dataset = BNCI2014_001()
-    paradigm = MotorImagery()
-
-    X, y, metadata = paradigm.get_data(dataset=dataset)
-
-    df = metadata.copy()
-    df["label"] = y
-
-    print("Dataset loaded.")
-    print(f"X shape: {X.shape}")
-    print(f"Metadata shape: {df.shape}")
-
-    return X, y, df
-
-
-# ----------------------------------------------------------------------
-# FUNZIONE: CODIFICA DELLE LABEL
-# ----------------------------------------------------------------------
-def encode_labels(df):
-    """
-    Codifica le classi testuali in interi stabili e aggiunge il comando.
-
-    Parameters
-    ----------
-    df : pd.DataFrame
-        DataFrame contenente almeno la colonna 'label'.
-
-    Returns
-    -------
-    df : pd.DataFrame
-        DataFrame arricchito con:
-        - label_id
-        - command
-    """
-
-    df = df.copy()
-
-    df["label_id"] = df["label"].map(LABEL_TO_INT)
-    df["command"] = df["label"].map(LABEL_TO_COMMAND)
-
-    if df["label_id"].isna().any():
-        unknown = sorted(df.loc[df["label_id"].isna(), "label"].unique())
-        raise ValueError(f"Found unknown labels not present in LABEL_TO_INT: {unknown}")
-
-    df["label_id"] = df["label_id"].astype(int)
-
-    return df
-
-
-# ----------------------------------------------------------------------
-# FUNZIONE: SPLIT TRAIN / TEST
-# ----------------------------------------------------------------------
-def split_train_test(X, df):
-    """
-    Separa i dati usando la colonna 'session':
-    - 0train -> training set
-    - 1test  -> test set
-
-    Questo è il protocollo cross-session principale del progetto.
-    Non va sostituito con una cross-validation random trial-wise.
-    """
-
-    if "session" not in df.columns:
-        raise KeyError(
-            "Metadata does not contain a 'session' column. "
-            f"Available columns: {list(df.columns)}"
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        description=(
+            "Build the canonical non-standardized BNCI2014_001 artifact for "
+            "cross-session, subject-wise and LOSO evaluation."
         )
-
-    train_mask = df["session"].astype(str) == "0train"
-    test_mask = df["session"].astype(str) == "1test"
-
-    if not train_mask.any():
-        raise ValueError("No trials found for session == '0train'.")
-    if not test_mask.any():
-        raise ValueError("No trials found for session == '1test'.")
-
-    X_train = X[train_mask.values]
-    y_train = df.loc[train_mask, "label_id"].to_numpy(dtype=int)
-    meta_train = df.loc[train_mask].reset_index(drop=True)
-
-    X_test = X[test_mask.values]
-    y_test = df.loc[test_mask, "label_id"].to_numpy(dtype=int)
-    meta_test = df.loc[test_mask].reset_index(drop=True)
-
-    return X_train, y_train, meta_train, X_test, y_test, meta_test
-
-
-# ----------------------------------------------------------------------
-# FUNZIONE: BAND-PASS OPZIONALE
-# ----------------------------------------------------------------------
-def apply_bandpass_filter(X, sfreq=SFREQ, fmin=FMIN, fmax=FMAX):
-    """
-    Applica un filtro band-pass ai trial.
-
-    Parameters
-    ----------
-    X : np.ndarray
-        Array shape (n_trials, n_channels, n_samples).
-    sfreq : float
-        Frequenza di campionamento.
-    fmin : float
-        Frequenza minima.
-    fmax : float
-        Frequenza massima.
-
-    Returns
-    -------
-    X_filtered : np.ndarray
-        Dati filtrati con la stessa shape di X.
-    """
-
-    if X.ndim != 3:
-        raise ValueError(f"Expected 3D array (trials, channels, samples), got {X.shape}")
-
-    X_filtered = filter_data(
-        X,
-        sfreq=sfreq,
-        l_freq=fmin,
-        h_freq=fmax,
-        verbose=False,
     )
+    parser.add_argument(
+        "--output-dir",
+        type=Path,
+        default=DEFAULT_OUTPUT_DIR,
+        help=f"Output directory (default: {DEFAULT_OUTPUT_DIR}).",
+    )
+    parser.add_argument(
+        "--inventory-manifest",
+        type=Path,
+        default=DEFAULT_INVENTORY_MANIFEST,
+        help=(
+            "Manifest generated by 1-Dataset.py "
+            f"(default: {DEFAULT_INVENTORY_MANIFEST})."
+        ),
+    )
+    parser.add_argument(
+        "--strict",
+        action="store_true",
+        help=(
+            "Fail if the inventory manifest is missing/invalid or if any "
+            "dataset/protocol validation check fails."
+        ),
+    )
+    parser.add_argument(
+        "--overwrite",
+        action="store_true",
+        help=(
+            "Replace existing canonical preprocessing artifacts in the exact "
+            "output directory. Historical results outside it are untouched."
+        ),
+    )
+    return parser.parse_args()
 
-    return X_filtered
+
+def sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
 
 
-# ----------------------------------------------------------------------
-# FUNZIONE: STANDARDIZZAZIONE PER BASELINE RAW/DEEP
-# ----------------------------------------------------------------------
-def standardize_with_train_stats(X_train, X_test):
-    """
-    Standardizza train e test usando SOLO media e deviazione standard
-    calcolate sul training set.
-
-    Nota metodologica:
-    questa versione standardizzata è utile per baseline raw-flatten o modelli
-    che lavorano direttamente sul segnale campione-per-campione.
-
-    Per CSP/FBCSP e metodi riemanniani viene salvata anche una versione
-    CSP-ready senza questa standardizzazione sample-wise, perché tali metodi
-    dipendono dalla struttura di covarianza spaziale dei canali.
-    """
-
-    train_mean = X_train.mean(axis=0, keepdims=True)
-    train_std = X_train.std(axis=0, keepdims=True) + 1e-8
-
-    X_train_std = (X_train - train_mean) / train_std
-    X_test_std = (X_test - train_mean) / train_std
-
-    return X_train_std, X_test_std, train_mean, train_std
+def package_version(package_name: str) -> str | None:
+    try:
+        return version(package_name)
+    except PackageNotFoundError:
+        return None
 
 
-# ----------------------------------------------------------------------
-# FUNZIONE: METADATA PER FILE .NPZ
-# ----------------------------------------------------------------------
-def metadata_arrays(meta_train, meta_test):
-    """
-    Estrae dai metadata le colonne più utili e le prepara per il salvataggio
-    dentro i file .npz.
+def git_provenance(repository_dir: Path) -> dict[str, Any]:
+    def run_git(*arguments: str) -> str | None:
+        try:
+            result = subprocess.run(
+                ["git", *arguments],
+                cwd=repository_dir,
+                check=True,
+                capture_output=True,
+                text=True,
+                timeout=5,
+            )
+        except (FileNotFoundError, subprocess.SubprocessError):
+            return None
+        return result.stdout.strip()
 
-    Questo evita che gli script successivi dipendano obbligatoriamente dai CSV.
-    """
-
-    required_columns = ["subject", "session", "run", "label", "command"]
-    missing_train = [c for c in required_columns if c not in meta_train.columns]
-    missing_test = [c for c in required_columns if c not in meta_test.columns]
-
-    if missing_train or missing_test:
-        raise KeyError(
-            "Missing required metadata columns. "
-            f"Train missing: {missing_train}; test missing: {missing_test}"
-        )
-
-    out = {
-        "subjects_train": meta_train["subject"].to_numpy(),
-        "subjects_test": meta_test["subject"].to_numpy(),
-        "sessions_train": meta_train["session"].astype(str).to_numpy(),
-        "sessions_test": meta_test["session"].astype(str).to_numpy(),
-        "runs_train": meta_train["run"].astype(str).to_numpy(),
-        "runs_test": meta_test["run"].astype(str).to_numpy(),
-        "labels_train": meta_train["label"].astype(str).to_numpy(),
-        "labels_test": meta_test["label"].astype(str).to_numpy(),
-        "commands_train": meta_train["command"].astype(str).to_numpy(),
-        "commands_test": meta_test["command"].astype(str).to_numpy(),
-        "class_names": CLASS_NAMES,
-        "command_names": COMMAND_NAMES,
-        "channel_names": CHANNEL_NAMES_2A,
-        "sfreq": np.array(SFREQ),
+    status = run_git("status", "--porcelain")
+    return {
+        "commit": run_git("rev-parse", "HEAD"),
+        "working_tree_dirty": None if status is None else bool(status),
     }
 
-    return out
 
+def load_inventory_manifest(
+    path: Path,
+    strict: bool,
+) -> dict[str, Any] | None:
+    if not path.is_file():
+        message = f"Upstream dataset inventory manifest not found: {path}"
+        if strict:
+            raise FileNotFoundError(message)
+        print(f"WARNING: {message}")
+        return None
 
-# ----------------------------------------------------------------------
-# FUNZIONE: VALIDAZIONE DELLO SPLIT
-# ----------------------------------------------------------------------
-def validate_split(X_train, y_train, meta_train, X_test, y_test, meta_test):
-    """
-    Controlla shape, classi e assenza di mismatch evidenti.
-    """
-
-    if X_train.ndim != 3 or X_test.ndim != 3:
+    manifest = json.loads(path.read_text(encoding="utf-8"))
+    passed = bool(
+        manifest.get("validation", {}).get("all_checks_passed", False)
+    )
+    if strict and not passed:
         raise ValueError(
-            "Expected X_train and X_test with shape "
-            "(n_trials, n_channels, n_samples). "
-            f"Got {X_train.shape} and {X_test.shape}."
+            "The upstream dataset inventory does not report passed validation."
+        )
+    return manifest
+
+
+def preflight_output_directory(
+    output_dir: Path,
+    overwrite: bool,
+) -> list[Path]:
+    output_dir.mkdir(parents=True, exist_ok=True)
+    expected = [
+        output_dir / DATASET_FILENAME,
+        output_dir / METADATA_FILENAME,
+        output_dir / SPLIT_SUMMARY_FILENAME,
+        output_dir / COUNT_TABLE_FILENAME,
+        output_dir / CHECKS_FILENAME,
+        output_dir / MANIFEST_FILENAME,
+    ]
+    existing = [path for path in expected if path.exists()]
+    if existing and not overwrite:
+        names = ", ".join(path.name for path in existing)
+        raise FileExistsError(
+            "Canonical artifacts already exist. Refusing to overwrite: "
+            f"{names}. Re-run with --overwrite only if replacement is intended."
+        )
+    return expected
+
+
+# ---------------------------------------------------------------------------
+# Dataset loading
+# ---------------------------------------------------------------------------
+
+def load_dataset() -> tuple[
+    np.ndarray,
+    np.ndarray,
+    pd.DataFrame,
+    dict[str, Any],
+]:
+    print(
+        "Loading BNCI2014_001 with MOABB MotorImagery "
+        f"({FMIN_HZ:g}-{FMAX_HZ:g} Hz)..."
+    )
+    paradigm = MotorImagery(
+        n_classes=N_CLASSES,
+        fmin=FMIN_HZ,
+        fmax=FMAX_HZ,
+    )
+    epochs, y, metadata = paradigm.get_data(
+        dataset=BNCI2014_001(),
+        return_epochs=True,
+    )
+
+    X = np.asarray(epochs.get_data(), dtype=np.float32)
+    y_text = np.asarray(y).astype(str)
+
+    df = metadata.reset_index(drop=True).copy()
+    df["subject"] = pd.to_numeric(df["subject"], errors="raise").astype(int)
+    df["session"] = df["session"].astype(str)
+    df["run"] = df["run"].astype(str)
+    df["label"] = y_text
+    df["label_id"] = df["label"].map(LABEL_TO_INT)
+    df["command"] = df["label"].map(LABEL_TO_COMMAND)
+    df.insert(0, "source_row_index", np.arange(len(df), dtype=np.int64))
+
+    if df["label_id"].isna().any() or df["command"].isna().any():
+        unknown = sorted(
+            df.loc[df["label_id"].isna(), "label"].astype(str).unique()
+        )
+        raise ValueError(f"Unknown MI labels: {unknown}")
+    df["label_id"] = df["label_id"].astype(np.int64)
+
+    signal_info = {
+        "sampling_frequency_hz": float(epochs.info["sfreq"]),
+        "channel_names": list(epochs.ch_names),
+        "n_times": int(len(epochs.times)),
+        "first_time_seconds": float(epochs.times[0]),
+        "last_time_seconds": float(epochs.times[-1]),
+        "epoch_duration_seconds": float(epochs.times[-1] - epochs.times[0]),
+        "baseline": (
+            None
+            if epochs.baseline is None
+            else [float(value) for value in epochs.baseline]
+        ),
+        "input_signal_unit": "V",
+    }
+    print(f"Loaded X shape: {X.shape}")
+    return X, y_text, df, signal_info
+
+
+def build_protocol_indices(
+    df: pd.DataFrame,
+) -> tuple[np.ndarray, np.ndarray]:
+    session_values = df["session"].to_numpy()
+    train_indices = np.flatnonzero(session_values == "0train").astype(np.int64)
+    test_indices = np.flatnonzero(session_values == "1test").astype(np.int64)
+    return train_indices, test_indices
+
+
+# ---------------------------------------------------------------------------
+# Validation
+# ---------------------------------------------------------------------------
+
+def add_check(
+    checks: list[dict[str, Any]],
+    name: str,
+    expected: Any,
+    observed: Any,
+    passed: bool,
+) -> None:
+    checks.append({
+        "check": name,
+        "expected": json.dumps(expected, sort_keys=True, default=str),
+        "observed": json.dumps(observed, sort_keys=True, default=str),
+        "passed": bool(passed),
+    })
+
+
+def validate_canonical_dataset(
+    X: np.ndarray,
+    y_text: np.ndarray,
+    df: pd.DataFrame,
+    signal_info: dict[str, Any],
+    train_indices: np.ndarray,
+    test_indices: np.ndarray,
+    inventory: dict[str, Any] | None,
+    strict: bool,
+) -> pd.DataFrame:
+    checks: list[dict[str, Any]] = []
+    subjects = sorted(df["subject"].unique().tolist())
+    sessions = sorted(df["session"].unique().tolist())
+    labels = sorted(df["label"].unique().tolist())
+
+    add_check(
+        checks,
+        "array_shape",
+        list(EXPECTED_SHAPE),
+        list(X.shape),
+        tuple(X.shape) == EXPECTED_SHAPE,
+    )
+    add_check(
+        checks,
+        "float32_storage",
+        "float32",
+        str(X.dtype),
+        X.dtype == np.float32,
+    )
+    finite = bool(np.isfinite(X).all())
+    add_check(checks, "finite_signal", True, finite, finite)
+    add_check(
+        checks,
+        "metadata_and_label_lengths",
+        [X.shape[0], X.shape[0]],
+        [len(df), len(y_text)],
+        len(df) == X.shape[0] and len(y_text) == X.shape[0],
+    )
+    add_check(
+        checks,
+        "sampling_frequency_hz",
+        EXPECTED_SFREQ_HZ,
+        signal_info["sampling_frequency_hz"],
+        np.isclose(signal_info["sampling_frequency_hz"], EXPECTED_SFREQ_HZ),
+    )
+    add_check(
+        checks,
+        "epoch_duration_seconds",
+        4.0,
+        signal_info["epoch_duration_seconds"],
+        np.isclose(signal_info["epoch_duration_seconds"], 4.0),
+    )
+    add_check(
+        checks,
+        "channel_order",
+        EXPECTED_CHANNEL_NAMES,
+        signal_info["channel_names"],
+        signal_info["channel_names"] == EXPECTED_CHANNEL_NAMES,
+    )
+    add_check(
+        checks,
+        "subjects",
+        EXPECTED_SUBJECTS,
+        subjects,
+        subjects == EXPECTED_SUBJECTS,
+    )
+    add_check(
+        checks,
+        "sessions",
+        EXPECTED_SESSIONS,
+        sessions,
+        sessions == EXPECTED_SESSIONS,
+    )
+    add_check(
+        checks,
+        "labels",
+        sorted(LABEL_ORDER),
+        labels,
+        labels == sorted(LABEL_ORDER),
+    )
+
+    class_counts = df["label"].value_counts().sort_index().to_dict()
+    expected_class_counts = {label: 1296 for label in sorted(LABEL_ORDER)}
+    add_check(
+        checks,
+        "class_balance",
+        expected_class_counts,
+        class_counts,
+        class_counts == expected_class_counts,
+    )
+    subject_counts = df.groupby("subject").size().to_dict()
+    add_check(
+        checks,
+        "trials_per_subject",
+        {subject: 576 for subject in EXPECTED_SUBJECTS},
+        subject_counts,
+        subject_counts == {
+            subject: 576 for subject in EXPECTED_SUBJECTS
+        },
+    )
+    subject_session_counts = (
+        df.groupby(["subject", "session"]).size().to_numpy()
+    )
+    add_check(
+        checks,
+        "trials_per_subject_session",
+        "18 cells, each 288",
+        {
+            "n_cells": int(len(subject_session_counts)),
+            "unique_counts": sorted(
+                int(value) for value in np.unique(subject_session_counts)
+            ),
+        },
+        len(subject_session_counts) == 18
+        and bool(np.all(subject_session_counts == 288)),
+    )
+    subject_session_class_counts = (
+        df.groupby(["subject", "session", "label"]).size().to_numpy()
+    )
+    add_check(
+        checks,
+        "trials_per_subject_session_class",
+        "72 cells, each 72",
+        {
+            "n_cells": int(len(subject_session_class_counts)),
+            "unique_counts": sorted(
+                int(value)
+                for value in np.unique(subject_session_class_counts)
+            ),
+        },
+        len(subject_session_class_counts) == 72
+        and bool(np.all(subject_session_class_counts == 72)),
+    )
+
+    indices_cover_all = (
+        len(train_indices) + len(test_indices) == len(df)
+        and np.intersect1d(train_indices, test_indices).size == 0
+        and np.array_equal(
+            np.sort(np.concatenate([train_indices, test_indices])),
+            np.arange(len(df)),
+        )
+    )
+    add_check(
+        checks,
+        "cross_session_indices_partition",
+        "disjoint complete partition",
+        {
+            "n_train": int(len(train_indices)),
+            "n_test": int(len(test_indices)),
+            "overlap": int(
+                np.intersect1d(train_indices, test_indices).size
+            ),
+        },
+        indices_cover_all,
+    )
+    add_check(
+        checks,
+        "cross_session_trial_counts",
+        [2592, 2592],
+        [int(len(train_indices)), int(len(test_indices))],
+        len(train_indices) == 2592 and len(test_indices) == 2592,
+    )
+    train_sessions = sorted(df.iloc[train_indices]["session"].unique().tolist())
+    test_sessions = sorted(df.iloc[test_indices]["session"].unique().tolist())
+    add_check(
+        checks,
+        "cross_session_assignment",
+        {"train": ["0train"], "test": ["1test"]},
+        {"train": train_sessions, "test": test_sessions},
+        train_sessions == ["0train"] and test_sessions == ["1test"],
+    )
+    train_subjects = sorted(
+        df.iloc[train_indices]["subject"].unique().tolist()
+    )
+    test_subjects = sorted(
+        df.iloc[test_indices]["subject"].unique().tolist()
+    )
+    add_check(
+        checks,
+        "cross_session_subject_overlap_documented",
+        {
+            "same_subjects": True,
+            "interpretation": "cross-session_seen-subject",
+        },
+        {
+            "same_subjects": train_subjects == test_subjects,
+            "subjects": train_subjects,
+        },
+        train_subjects == test_subjects == EXPECTED_SUBJECTS,
+    )
+
+    inventory_available = inventory is not None
+    add_check(
+        checks,
+        "inventory_manifest_available",
+        True,
+        inventory_available,
+        inventory_available if strict else True,
+    )
+    if inventory is not None:
+        inventory_array = inventory.get("array", {})
+        inventory_processing = inventory.get("moabb_processing", {})
+        inventory_passed = bool(
+            inventory.get("validation", {}).get(
+                "all_checks_passed",
+                False,
+            )
+        )
+        add_check(
+            checks,
+            "inventory_validation_passed",
+            True,
+            inventory_passed,
+            inventory_passed,
+        )
+        add_check(
+            checks,
+            "inventory_shape_match",
+            list(X.shape),
+            inventory_array.get("shape"),
+            inventory_array.get("shape") == list(X.shape),
+        )
+        add_check(
+            checks,
+            "inventory_sfreq_match",
+            signal_info["sampling_frequency_hz"],
+            inventory_array.get("sampling_frequency_hz"),
+            np.isclose(
+                inventory_array.get("sampling_frequency_hz", np.nan),
+                signal_info["sampling_frequency_hz"],
+            ),
+        )
+        add_check(
+            checks,
+            "inventory_channel_order_match",
+            signal_info["channel_names"],
+            inventory_array.get("channel_names"),
+            inventory_array.get("channel_names")
+            == signal_info["channel_names"],
+        )
+        try:
+            source_fmin = float(
+                inventory_processing.get("fmin_hz", np.nan)
+            )
+        except (TypeError, ValueError):
+            source_fmin = np.nan
+        try:
+            source_fmax = float(
+                inventory_processing.get("fmax_hz", np.nan)
+            )
+        except (TypeError, ValueError):
+            source_fmax = np.nan
+        source_covers_target = (
+            np.isfinite(source_fmin)
+            and np.isfinite(source_fmax)
+            and source_fmin <= FMIN_HZ
+            and source_fmax >= FMAX_HZ
+        )
+        add_check(
+            checks,
+            "inventory_band_covers_canonical_band",
+            f"source band contains {FMIN_HZ:g}-{FMAX_HZ:g} Hz",
+            [source_fmin, source_fmax],
+            source_covers_target,
         )
 
-    if X_train.shape[1:] != X_test.shape[1:]:
-        raise ValueError(
-            f"Train and test trial shapes differ: {X_train.shape[1:]} vs {X_test.shape[1:]}"
-        )
-
-    if X_train.shape[1] != len(CHANNEL_NAMES_2A):
-        raise ValueError(
-            f"Expected {len(CHANNEL_NAMES_2A)} EEG channels, "
-            f"but found {X_train.shape[1]}."
-        )
-
-    if len(y_train) != len(meta_train) or X_train.shape[0] != len(y_train):
-        raise ValueError("Train data, labels and metadata have inconsistent lengths.")
-
-    if len(y_test) != len(meta_test) or X_test.shape[0] != len(y_test):
-        raise ValueError("Test data, labels and metadata have inconsistent lengths.")
-
-    expected_labels = set(range(len(LABEL_TO_INT)))
-    if set(np.unique(y_train)) != expected_labels:
-        raise ValueError(f"Unexpected train labels: {sorted(np.unique(y_train))}")
-    if set(np.unique(y_test)) != expected_labels:
-        raise ValueError(f"Unexpected test labels: {sorted(np.unique(y_test))}")
+    check_df = pd.DataFrame(checks)
+    failed = check_df.loc[~check_df["passed"]]
+    if not failed.empty:
+        print("\nValidation failures")
+        print(failed[["check", "expected", "observed"]].to_string(index=False))
+        if strict:
+            raise ValueError(
+                f"Strict validation failed ({len(failed)} check(s))."
+            )
+    return check_df
 
 
-# ----------------------------------------------------------------------
-# FUNZIONE: STAMPA DEL RIASSUNTO
-# ----------------------------------------------------------------------
-def print_summary(meta_train, meta_test, X_train, y_train, X_test, y_test):
-    """
-    Stampa un riepilogo utile del dataset già splittato.
-    """
+# ---------------------------------------------------------------------------
+# Artifact generation
+# ---------------------------------------------------------------------------
 
-    print("\n" + "=" * 70)
-    print("TRAIN / TEST SUMMARY")
-    print("=" * 70)
-
-    print(f"X_train shape: {X_train.shape}")
-    print(f"y_train shape: {y_train.shape}")
-    print(f"X_test shape:  {X_test.shape}")
-    print(f"y_test shape:  {y_test.shape}")
-
-    print("\nTrain label distribution:")
-    print(pd.Series(y_train).value_counts().sort_index())
-
-    print("\nTest label distribution:")
-    print(pd.Series(y_test).value_counts().sort_index())
-
-    print("\nTrain commands:")
-    print(meta_train["command"].value_counts())
-
-    print("\nTest commands:")
-    print(meta_test["command"].value_counts())
-
-    print("\nTrain subjects:", meta_train["subject"].nunique())
-    print("Test subjects:", meta_test["subject"].nunique())
-
-    print("\nClass x session table:")
-    combined = pd.concat([meta_train, meta_test], axis=0, ignore_index=True)
-    print(pd.crosstab(combined["label"], combined["session"]))
+def build_split_summary(
+    df: pd.DataFrame,
+    train_indices: np.ndarray,
+    test_indices: np.ndarray,
+) -> pd.DataFrame:
+    records: list[dict[str, Any]] = []
+    for split_name, indices, role in [
+        ("train", train_indices, "model_fitting_and_internal_validation"),
+        ("test", test_indices, "final_held_out_evaluation_only"),
+    ]:
+        subset = df.iloc[indices]
+        for label in LABEL_ORDER:
+            label_subset = subset.loc[subset["label"] == label]
+            records.append({
+                "protocol": "cross_session_seen_subject",
+                "split": split_name,
+                "role": role,
+                "session": ",".join(
+                    sorted(label_subset["session"].unique().tolist())
+                ),
+                "label": label,
+                "label_id": LABEL_TO_INT[label],
+                "command": LABEL_TO_COMMAND[label],
+                "n_trials": int(len(label_subset)),
+                "n_subjects": int(label_subset["subject"].nunique()),
+            })
+    return pd.DataFrame(records)
 
 
-# ----------------------------------------------------------------------
-# FUNZIONE: SALVATAGGIO .NPZ
-# ----------------------------------------------------------------------
-def save_npz_dataset(
-    path,
-    X_train,
-    y_train,
-    X_test,
-    y_test,
-    meta_train,
-    meta_test,
-    description,
-    train_mean=None,
-    train_std=None,
-):
-    """
-    Salva un dataset train/test in formato .npz con metadata incorporati.
-    """
+def save_npz_atomically(
+    path: Path,
+    overwrite: bool,
+    **arrays: np.ndarray,
+) -> None:
+    if path.exists() and not overwrite:
+        raise FileExistsError(f"Refusing to overwrite existing file: {path}")
 
-    meta_npz = metadata_arrays(meta_train, meta_test)
+    temporary = path.with_name(
+        f".{path.stem}.tmp-{os.getpid()}.npz"
+    )
+    try:
+        np.savez_compressed(temporary, **arrays)
+        temporary.replace(path)
+    finally:
+        if temporary.exists():
+            temporary.unlink()
 
-    np.savez_compressed(
+
+def save_canonical_dataset(
+    path: Path,
+    X: np.ndarray,
+    df: pd.DataFrame,
+    signal_info: dict[str, Any],
+    train_indices: np.ndarray,
+    test_indices: np.ndarray,
+    overwrite: bool,
+) -> None:
+    class_names = np.asarray(LABEL_ORDER)
+    command_names = np.asarray(
+        [LABEL_TO_COMMAND[label] for label in LABEL_ORDER]
+    )
+    save_npz_atomically(
         path,
-        X_train=X_train,
-        y_train=y_train,
-        X_test=X_test,
-        y_test=y_test,
-        train_mean=train_mean if train_mean is not None else np.array([]),
-        train_std=train_std if train_std is not None else np.array([]),
-        description=np.array(description),
-        **meta_npz,
-    )
-
-
-# ----------------------------------------------------------------------
-# FUNZIONE: SALVATAGGIO DEI DATI
-# ----------------------------------------------------------------------
-def save_processed_data(
-    X_train_raw,
-    X_test_raw,
-    X_train_csp,
-    X_test_csp,
-    X_train_std,
-    X_test_std,
-    y_train,
-    y_test,
-    meta_train,
-    meta_test,
-    train_mean=None,
-    train_std=None,
-):
-    """
-    Salva tre versioni coerenti dello stesso split:
-
-    1. bciciv2a_split_raw.npz
-       Split cross-session prima del preprocessing aggiuntivo dello script.
-       Utile per controlli o preprocessing alternativi.
-
-    2. bciciv2a_csp_ready.npz
-       Band-pass 8-30 Hz senza standardizzazione sample-wise.
-       Versione consigliata per FBCSP e Riemannian methods.
-
-    3. bciciv2a_preprocessed.npz
-       Band-pass 8-30 Hz + standardizzazione train-only.
-       Versione compatibile con 5-baseline_simple.py già implementato.
-    """
-
-    OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
-
-    save_npz_dataset(
-        OUTPUT_DIR / RAW_SPLIT_FILENAME,
-        X_train=X_train_raw,
-        y_train=y_train,
-        X_test=X_test_raw,
-        y_test=y_test,
-        meta_train=meta_train,
-        meta_test=meta_test,
-        description="Cross-session split before additional preprocessing in 4-split_and_preprocess.py.",
-    )
-
-    save_npz_dataset(
-        OUTPUT_DIR / CSP_READY_FILENAME,
-        X_train=X_train_csp,
-        y_train=y_train,
-        X_test=X_test_csp,
-        y_test=y_test,
-        meta_train=meta_train,
-        meta_test=meta_test,
-        description=(
-            "CSP/FBCSP-ready split: 8-30 Hz band-pass, no sample-wise standardization. "
-            "Recommended for covariance-based EEG methods."
+        overwrite=overwrite,
+        X=X.astype(np.float32, copy=False),
+        y=df["label_id"].to_numpy(dtype=np.int64),
+        subject_ids=df["subject"].to_numpy(dtype=np.int64),
+        session_ids=df["session"].to_numpy(dtype=str),
+        run_ids=df["run"].to_numpy(dtype=str),
+        label_names=df["label"].to_numpy(dtype=str),
+        command_labels=df["command"].to_numpy(dtype=str),
+        source_row_index=df["source_row_index"].to_numpy(dtype=np.int64),
+        cross_session_train_indices=train_indices,
+        cross_session_test_indices=test_indices,
+        class_names=class_names,
+        command_names=command_names,
+        channel_names=np.asarray(signal_info["channel_names"]),
+        sfreq_hz=np.asarray(
+            signal_info["sampling_frequency_hz"],
+            dtype=np.float32,
+        ),
+        fmin_hz=np.asarray(FMIN_HZ, dtype=np.float32),
+        fmax_hz=np.asarray(FMAX_HZ, dtype=np.float32),
+        epoch_duration_seconds=np.asarray(
+            signal_info["epoch_duration_seconds"],
+            dtype=np.float32,
+        ),
+        signal_unit=np.asarray("V"),
+        is_standardized=np.asarray(False),
+        cross_session_protocol=np.asarray(
+            "train=0train;test=1test;same_subjects_in_both_sessions"
+        ),
+        loso_grouping_variable=np.asarray("subject_ids"),
+        loso_recommended_splitter=np.asarray("LeaveOneGroupOut"),
+        command_mapping_status=np.asarray(
+            "illustrative_not_clinically_validated"
+        ),
+        train_dependent_transformations_applied=np.asarray("none"),
+        description=np.asarray(
+            "Canonical BNCI2014_001 MotorImagery epochs at 8-30 Hz. "
+            "All 5184 trials are retained in MOABB order. Cross-session "
+            "indices implement training on 0train and final testing on "
+            "1test with the same nine subjects in both sessions. For LOSO, "
+            "use subject_ids as groups. No standardization, CSP, feature "
+            "selection, covariance reference point, calibration or model "
+            "has been fitted."
         ),
     )
 
-    save_npz_dataset(
-        OUTPUT_DIR / PREPROCESSED_FILENAME,
-        X_train=X_train_std,
-        y_train=y_train,
-        X_test=X_test_std,
-        y_test=y_test,
-        meta_train=meta_train,
-        meta_test=meta_test,
-        description=(
-            "Preprocessed split: 8-30 Hz band-pass plus train-only sample-wise standardization. "
-            "Used by raw-flatten baseline and compatible with previous project scripts."
-        ),
-        train_mean=train_mean,
-        train_std=train_std,
+
+def save_manifest(
+    output_dir: Path,
+    inventory_path: Path,
+    inventory: dict[str, Any] | None,
+    X: np.ndarray,
+    df: pd.DataFrame,
+    signal_info: dict[str, Any],
+    train_indices: np.ndarray,
+    test_indices: np.ndarray,
+    checks: pd.DataFrame,
+    args: argparse.Namespace,
+) -> Path:
+    script_path = Path(__file__).resolve()
+    artifacts = sorted(
+        path
+        for path in output_dir.iterdir()
+        if path.is_file() and path.name != MANIFEST_FILENAME
+    )
+    manifest = {
+        "schema_version": "1.0",
+        "generated_at_utc": datetime.now(timezone.utc).isoformat(),
+        "purpose": "canonical_mi_epochs_and_evaluation_indices",
+        "source_inventory": {
+            "path": str(inventory_path),
+            "available": inventory is not None,
+            "sha256": (
+                sha256_file(inventory_path)
+                if inventory_path.is_file()
+                else None
+            ),
+        },
+        "dataset": {
+            "moabb_class": "BNCI2014_001",
+            "array_shape": list(X.shape),
+            "array_dtype": str(X.dtype),
+            "subjects": sorted(
+                int(value) for value in df["subject"].unique()
+            ),
+            "sessions": sorted(df["session"].unique().tolist()),
+            "labels": sorted(df["label"].unique().tolist()),
+            "channel_names": signal_info["channel_names"],
+            "sampling_frequency_hz": signal_info["sampling_frequency_hz"],
+            "epoch_duration_seconds": signal_info[
+                "epoch_duration_seconds"
+            ],
+            "input_signal_unit": signal_info["input_signal_unit"],
+        },
+        "fixed_preprocessing": {
+            "moabb_paradigm": "MotorImagery",
+            "n_classes": N_CLASSES,
+            "fmin_hz": FMIN_HZ,
+            "fmax_hz": FMAX_HZ,
+            "baseline": signal_info["baseline"],
+            "standardization": None,
+            "supervised_transformations": None,
+        },
+        "evaluation_protocols": {
+            "cross_session_primary": {
+                "name": "cross_session_seen_subject",
+                "train_session": "0train",
+                "test_session": "1test",
+                "n_train_trials": int(len(train_indices)),
+                "n_test_trials": int(len(test_indices)),
+                "subjects_in_train_and_test": EXPECTED_SUBJECTS,
+                "interpretation": (
+                    "Generalization across sessions for subjects observed "
+                    "during training; not unseen-subject generalization."
+                ),
+                "test_policy": (
+                    "The 1test session is final held-out data and must not "
+                    "be used for scaler fitting, feature selection, "
+                    "hyperparameter tuning, threshold selection or early stopping."
+                ),
+            },
+            "subjectwise_cross_session": {
+                "train_session": "0train",
+                "test_session": "1test",
+                "one_model_per_subject": True,
+            },
+            "loso": {
+                "grouping_variable": "subject_ids",
+                "recommended_splitter": "LeaveOneGroupOut",
+                "n_folds": len(EXPECTED_SUBJECTS),
+                "transformation_policy": (
+                    "Fit every train-dependent transformation within each "
+                    "LOSO training fold only."
+                ),
+            },
+        },
+        "artifact_contract": {
+            "dataset_file": DATASET_FILENAME,
+            "primary_array": "X",
+            "target_array": "y",
+            "cross_session_indices": [
+                "cross_session_train_indices",
+                "cross_session_test_indices",
+            ],
+            "loso_groups": "subject_ids",
+            "intentionally_absent": [
+                "X_train",
+                "X_test",
+                "train_mean",
+                "train_std",
+                "CSP",
+                "feature_selection",
+                "calibration",
+            ],
+        },
+        "command_mapping": {
+            "mapping": LABEL_TO_COMMAND,
+            "status": "illustrative_not_clinically_validated",
+        },
+        "validation": {
+            "all_checks_passed": bool(checks["passed"].all()),
+            "n_checks": int(len(checks)),
+            "n_failed": int((~checks["passed"]).sum()),
+            "strict_mode": bool(args.strict),
+            "checks_file": CHECKS_FILENAME,
+        },
+        "execution": {
+            "command": sys.argv,
+            "python": sys.version,
+            "platform": platform.platform(),
+            "package_versions": {
+                name: package_version(name)
+                for name in ["moabb", "mne", "numpy", "pandas"]
+            },
+            "git": git_provenance(script_path.parent),
+            "script": script_path.name,
+            "script_sha256": sha256_file(script_path),
+        },
+        "artifact_sha256": {
+            path.name: sha256_file(path) for path in artifacts
+        },
+    }
+    path = output_dir / MANIFEST_FILENAME
+    path.write_text(
+        json.dumps(manifest, indent=2, sort_keys=True) + "\n",
+        encoding="utf-8",
+    )
+    return path
+
+
+# ---------------------------------------------------------------------------
+# Main
+# ---------------------------------------------------------------------------
+
+def main() -> None:
+    args = parse_args()
+    output_dir = args.output_dir.resolve()
+    inventory_path = args.inventory_manifest.resolve()
+    preflight_output_directory(output_dir, overwrite=args.overwrite)
+    inventory = load_inventory_manifest(inventory_path, strict=args.strict)
+
+    X, y_text, metadata, signal_info = load_dataset()
+    train_indices, test_indices = build_protocol_indices(metadata)
+    checks = validate_canonical_dataset(
+        X,
+        y_text,
+        metadata,
+        signal_info,
+        train_indices,
+        test_indices,
+        inventory,
+        strict=args.strict,
     )
 
-    meta_train.to_csv(OUTPUT_DIR / "meta_train.csv", index=False)
-    meta_test.to_csv(OUTPUT_DIR / "meta_test.csv", index=False)
+    checks.to_csv(output_dir / CHECKS_FILENAME, index=False)
+    metadata.to_csv(output_dir / METADATA_FILENAME, index=False)
+    build_split_summary(
+        metadata,
+        train_indices,
+        test_indices,
+    ).to_csv(output_dir / SPLIT_SUMMARY_FILENAME, index=False)
+    (
+        metadata
+        .groupby(["subject", "session", "label", "label_id", "command"])
+        .size()
+        .rename("n_trials")
+        .reset_index()
+        .to_csv(output_dir / COUNT_TABLE_FILENAME, index=False)
+    )
 
-    print("\nSaved files:")
-    print(f"- {OUTPUT_DIR / RAW_SPLIT_FILENAME}")
-    print(f"- {OUTPUT_DIR / CSP_READY_FILENAME}")
-    print(f"- {OUTPUT_DIR / PREPROCESSED_FILENAME}")
-    print(f"- {OUTPUT_DIR / 'meta_train.csv'}")
-    print(f"- {OUTPUT_DIR / 'meta_test.csv'}")
-    print(f"\nProcessed data saved in: {OUTPUT_DIR.resolve()}")
+    dataset_path = output_dir / DATASET_FILENAME
+    print(f"\nSaving canonical dataset: {dataset_path}")
+    save_canonical_dataset(
+        dataset_path,
+        X,
+        metadata,
+        signal_info,
+        train_indices,
+        test_indices,
+        overwrite=args.overwrite,
+    )
+    manifest_path = save_manifest(
+        output_dir,
+        inventory_path,
+        inventory,
+        X,
+        metadata,
+        signal_info,
+        train_indices,
+        test_indices,
+        checks,
+        args,
+    )
 
-
-# ----------------------------------------------------------------------
-# FUNZIONE PRINCIPALE
-# ----------------------------------------------------------------------
-def main():
-    """
-    Esegue tutta la pipeline:
-    load -> encode -> split -> save raw/CSP-ready/preprocessed.
-    """
-
-    # --------------------------------------------------------------
-    # 1. Caricamento del dataset
-    # --------------------------------------------------------------
-    X, y, df = load_dataset()
-
-    # --------------------------------------------------------------
-    # 2. Codifica delle label e dei comandi
-    # --------------------------------------------------------------
-    df = encode_labels(df)
-
-    # --------------------------------------------------------------
-    # 3. Split train/test basato sulla sessione
-    # --------------------------------------------------------------
-    X_train, y_train, meta_train, X_test, y_test, meta_test = split_train_test(X, df)
-
-    validate_split(X_train, y_train, meta_train, X_test, y_test, meta_test)
-
-    # Manteniamo una copia dello split prima del preprocessing aggiuntivo.
-    # Serve per riproducibilità e per eventuali metodi futuri.
-    X_train_raw = X_train.copy()
-    X_test_raw = X_test.copy()
-
-    # --------------------------------------------------------------
-    # 4. Versione CSP-ready: band-pass 8-30 Hz, senza standardizzazione
-    # --------------------------------------------------------------
-    if APPLY_BANDPASS:
-        print(f"\nApplying band-pass filter for CSP-ready data: {FMIN}-{FMAX} Hz")
-        X_train_csp = apply_bandpass_filter(X_train_raw)
-        X_test_csp = apply_bandpass_filter(X_test_raw)
-    else:
-        X_train_csp = X_train_raw.copy()
-        X_test_csp = X_test_raw.copy()
-
-    # --------------------------------------------------------------
-    # 5. Versione preprocessed standardizzata per baseline raw/deep
-    # --------------------------------------------------------------
-    train_mean = None
-    train_std = None
-
-    if APPLY_STANDARDIZATION:
-        print("\nApplying standardization using training statistics only")
-        X_train_std, X_test_std, train_mean, train_std = standardize_with_train_stats(
-            X_train_csp,
-            X_test_csp,
-        )
-    else:
-        X_train_std = X_train_csp.copy()
-        X_test_std = X_test_csp.copy()
-
-    # --------------------------------------------------------------
-    # 6. Stampa del riepilogo finale
-    # --------------------------------------------------------------
-    print_summary(meta_train, meta_test, X_train_std, y_train, X_test_std, y_test)
-
-    print("\nDataset variants:")
-    print(f"- Raw split:        {X_train_raw.shape}, {X_test_raw.shape}")
-    print(f"- CSP-ready split:  {X_train_csp.shape}, {X_test_csp.shape}")
-    print(f"- Standardized:     {X_train_std.shape}, {X_test_std.shape}")
-
-    # --------------------------------------------------------------
-    # 7. Salvataggio su disco
-    # --------------------------------------------------------------
-    save_processed_data(
-        X_train_raw=X_train_raw,
-        X_test_raw=X_test_raw,
-        X_train_csp=X_train_csp,
-        X_test_csp=X_test_csp,
-        X_train_std=X_train_std,
-        X_test_std=X_test_std,
-        y_train=y_train,
-        y_test=y_test,
-        meta_train=meta_train,
-        meta_test=meta_test,
-        train_mean=train_mean,
-        train_std=train_std,
+    print("\nCanonical MI preprocessing completed")
+    print(f"  X shape: {X.shape}")
+    print(f"  canonical band: {FMIN_HZ:g}-{FMAX_HZ:g} Hz")
+    print(f"  train indices (0train): {len(train_indices)}")
+    print(f"  test indices (1test): {len(test_indices)}")
+    print(
+        "  subjects in both cross-session splits: "
+        f"{sorted(metadata['subject'].unique().tolist())}"
+    )
+    print(
+        "  validation checks passed: "
+        f"{int(checks['passed'].sum())}/{len(checks)}"
+    )
+    print(f"  dataset: {dataset_path}")
+    print(f"  manifest: {manifest_path}")
+    print(
+        "  learned transformations applied: none "
+        "(fit them inside downstream training folds)"
     )
 
 
-# ----------------------------------------------------------------------
-# ENTRY POINT DELLO SCRIPT
-# ----------------------------------------------------------------------
 if __name__ == "__main__":
     main()
