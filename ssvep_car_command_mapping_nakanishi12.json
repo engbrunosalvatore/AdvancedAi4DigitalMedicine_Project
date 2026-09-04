@@ -1,0 +1,27 @@
+{
+  "mapping_name": "nakanishi12_balanced_vehicle_control",
+  "dataset": "Nakanishi2015",
+  "mapping_is_illustrative": true,
+  "clinical_or_safety_validation": false,
+  "description": "Balanced one-to-one mapping from the 12 decoded SSVEP targets to four vehicle-control families with three intensity levels each.",
+  "classes": {
+    "0": {"expected_label": "9.25", "family": "STEER_LEFT", "intensity": 0.35, "display": "LEFT 1"},
+    "1": {"expected_label": "9.75", "family": "STEER_LEFT", "intensity": 0.65, "display": "LEFT 2"},
+    "2": {"expected_label": "10.25", "family": "STEER_LEFT", "intensity": 1.0, "display": "LEFT 3"},
+    "3": {"expected_label": "10.75", "family": "STEER_RIGHT", "intensity": 0.35, "display": "RIGHT 1"},
+    "4": {"expected_label": "11.25", "family": "STEER_RIGHT", "intensity": 0.65, "display": "RIGHT 2"},
+    "5": {"expected_label": "11.75", "family": "STEER_RIGHT", "intensity": 1.0, "display": "RIGHT 3"},
+    "6": {"expected_label": "12.25", "family": "ACCELERATE", "intensity": 0.35, "display": "ACCEL 1"},
+    "7": {"expected_label": "12.75", "family": "ACCELERATE", "intensity": 0.65, "display": "ACCEL 2"},
+    "8": {"expected_label": "13.25", "family": "ACCELERATE", "intensity": 1.0, "display": "ACCEL 3"},
+    "9": {"expected_label": "13.75", "family": "BRAKE", "intensity": 0.35, "display": "BRAKE 1"},
+    "10": {"expected_label": "14.25", "family": "BRAKE", "intensity": 0.65, "display": "BRAKE 2"},
+    "11": {"expected_label": "14.75", "family": "BRAKE", "intensity": 1.0, "display": "BRAKE 3"}
+  },
+  "no_command": {
+    "family": "NO_COMMAND",
+    "intensity": 0.0,
+    "vehicle_effect": "No new actuation; throttle and brake are released, steering recentres, and passive drag reduces speed.",
+    "interpretation": "Low-confidence rejection of an already-cued offline trial; not asynchronous idle-state detection."
+  }
+}

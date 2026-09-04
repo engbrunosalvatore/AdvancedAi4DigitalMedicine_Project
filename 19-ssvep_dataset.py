@@ -1,470 +1,1208 @@
-#!/usr/bin/env python
-"""
-19-ssvep_dataset.py
+#!/usr/bin/env python3
 
-First SSVEP dataset step for the Advanced AI EEG/BCI project.
-
-What it does
-------------
-1. Loads an SSVEP dataset through MOABB.
-2. Extracts fixed-length SSVEP trials with the MOABB BaseSSVEP paradigm.
-3. Encodes frequency labels as integer classes and assistive commands.
-4. Saves a local NPZ file and metadata CSVs.
-5. Produces lightweight dataset summaries and plots.
-
-Default dataset: MAMEM1
-- 5 SSVEP classes/frequencies: 6.66, 7.50, 8.57, 10.00, 12.00 Hz.
-- The default command mapping is:
-    6.66  -> LEFT
-    7.50  -> RIGHT
-    8.57  -> STOP
-    10.00 -> CONFIRM
-    12.00 -> CANCEL
-
-This is a dataset-loading and inspection step. It does not train a model.
-
-Example
--------
-python 19-ssvep_dataset.py --dataset MAMEM1 --subjects 1 2
-python 19-ssvep_dataset.py --dataset MAMEM1 --subjects all
-python 19-ssvep_dataset.py --dataset Kalunga2016 --subjects all
-"""
+# ======================================================================
+# 19 - INVENTARIO CANONICO DEI DATASET SSVEP LOCALI
+# ======================================================================
+# Progetto:
+# EEG-Based Assistive Command Selection in Digital Medicine
+#
+# SCOPO
+# -----
+# Questo script è il punto di ingresso del ramo SSVEP. Non scarica dati,
+# non modifica gli array EEG e non addestra modelli. Legge gli artefatti
+# locali già estratti e costruisce un inventario scientificamente
+# tracciabile prima di EDA, preprocessing o classificazione.
+#
+# Dataset registrati:
+#
+#   MAMEM1
+#       ruolo primario: exploratory signal analysis / EDA;
+#       mapping LEFT/RIGHT/STOP/CONFIRM/CANCEL solo illustrativo.
+#
+#   Nakanishi2015
+#       alias storico nel progetto: 12JFPM_SSVEP;
+#       i due nomi indicano la stessa famiglia di riferimento e non due
+#       dataset indipendenti.
+#
+#   Wang2016
+#       alias bibliografico frequente: Wang2017 benchmark;
+#       dataset benchmark a 40 target.
+#
+# DISTINZIONE FONDAMENTALE
+# ------------------------
+# Il manifest separa sempre:
+#
+#   1. caratteristiche dichiarate del dataset originale;
+#   2. soggetti realmente presenti nell'estrazione locale;
+#   3. shape dell'array locale processato;
+#   4. profilo locale storico riportato nel progetto.
+#
+# Il profilo storico serve come controllo di regressione e non come verità
+# imposta. Una futura estrazione completa di Nakanishi (10 soggetti) o Wang
+# (35 soggetti) è accettabile, ma viene evidenziata rispetto alla precedente
+# estrazione locale rispettivamente da 9 e 34 soggetti.
+#
+# CONTROLLO DEI SOGGETTI ESCLUSI
+# ------------------------------
+# Se gli identificativi originali sono numerici 1..N, lo script determina
+# quali soggetti non compaiono nei metadata locali. Non inventa però la
+# causa dell'esclusione. In assenza di un file esplicito fornito con
+# --exclusion-reasons, la motivazione viene registrata come:
+#
+#   not_documented_in_available_artifacts
+#
+# Questo permette di rispondere in modo rigoroso a "quale soggetto manca?"
+# senza trasformare un'assenza nei dati in una spiegazione non dimostrata.
+#
+# LABEL E COMANDI
+# ---------------
+# La frequenza/target SSVEP è il label da predire, non una feature fornita al
+# modello. Per Nakanishi e Wang non viene imposto un mapping clinico a pochi
+# comandi: si preservano tutti i target del benchmark. Il command layer può
+# essere applicato successivamente e deve essere descritto come illustrativo.
+#
+# INPUT CANONICI ATTESI
+# ---------------------
+#   ssvep_processed/
+#   ssvep_processed_nakanishi2015/
+#   ssvep_processed_wang2016/
+#
+# Ogni directory deve contenere:
+#   ssvep_dataset_raw_trials.npz
+#   ssvep_trial_metadata.csv
+#
+# OUTPUT PRINCIPALI
+# -----------------
+#   results_new/dataset_inventory/ssvep/
+#       ssvep_dataset_registry.csv
+#       ssvep_dataset_family_registry.csv
+#       ssvep_inventory_manifest.json
+#       figures/dataset_structure_comparison.{png,pdf}
+#       <dataset>/dataset_manifest.json
+#       <dataset>/validation_checks.csv
+#       <dataset>/npz_key_inventory.csv
+#       <dataset>/class_distribution.csv
+#       <dataset>/subject_distribution.csv
+#       <dataset>/subject_class_distribution.csv
+#       <dataset>/subject_coverage.csv
+#       <dataset>/label_registry.csv
+#       <dataset>/figures/*.png|pdf
+#
+# STRICT MODE
+# -----------
+# --strict interrompe l'esecuzione se mancano file, se X/y/metadata non sono
+# coerenti, se vi sono segnali non finiti o se i target non sono validi.
+# Le differenze dal profilo locale storico sono controlli "reference" e non
+# bloccano automaticamente una nuova estrazione strutturalmente valida.
+#
+# ESECUZIONE RACCOMANDATA
+# -----------------------
+# python 19-ssvep_dataset.py \
+#   --datasets all \
+#   --output-dir results_new/dataset_inventory/ssvep \
+#   --strict \
+#   --overwrite
+# ======================================================================
 
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
-import os
+import platform
+import shutil
 import sys
+from dataclasses import asdict, dataclass
+from datetime import datetime, timezone
 from pathlib import Path
-from typing import Dict, Iterable, List, Optional, Sequence, Tuple
+from typing import Any
 
+import matplotlib
+
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 
-# Use a non-interactive backend so the script is safe in terminals/remote sessions.
-import matplotlib
-matplotlib.use("Agg")
-import matplotlib.pyplot as plt
 
-from scipy.signal import welch
+# ----------------------------------------------------------------------
+# CONFIGURAZIONE DEI DATASET
+# ----------------------------------------------------------------------
 
 
-RANDOM_STATE = 42
+@dataclass(frozen=True)
+class DatasetSpec:
+    """Contratto documentale e profilo storico di un dataset SSVEP."""
+
+    key: str
+    slug: str
+    default_root: str
+    reference_family: str
+    aliases: tuple[str, ...]
+    intended_role: str
+    original_subject_count: int
+    historical_local_subject_count: int
+    historical_local_trials: int
+    historical_local_channels: int
+    historical_local_samples: int
+    expected_classes: int
+    expected_sfreq_hz: float
+    original_subject_ids_assumed: bool = True
 
 
-SUPPORTED_DATASETS = {
-    "MAMEM1": {
-        "class_name": "MAMEM1",
-        "default_tmax": 5.0,
-        "default_resample": 250.0,
-        "label_to_command": {
-            "6.66": "LEFT",
-            "7.50": "RIGHT",
-            "8.57": "STOP",
-            "10.00": "CONFIRM",
-            "12.00": "CANCEL",
-        },
-        "description": "MAMEM1 SSVEP dataset with 5 stimulation frequencies.",
-    },
-    "Kalunga2016": {
-        "class_name": "Kalunga2016",
-        "default_tmax": 6.0,
-        "default_resample": 256.0,
-        "label_to_command": {
-            "13": "LEFT",
-            "17": "RIGHT",
-            "21": "CONFIRM",
-            "rest": "NO_COMMAND",
-        },
-        "description": "Kalunga2016 SSVEP dataset with 3 stimulation frequencies plus rest.",
-    },
+DATASET_SPECS = {
+    "MAMEM1": DatasetSpec(
+        key="MAMEM1", slug="mamem1", default_root="ssvep_processed",
+        reference_family="MAMEM1", aliases=("MAMEM1",),
+        intended_role="exploratory_data_analysis_and_signal_visualization",
+        original_subject_count=11, historical_local_subject_count=11,
+        historical_local_trials=1081, historical_local_channels=256,
+        historical_local_samples=751, expected_classes=5,
+        expected_sfreq_hz=250.0,
+    ),
+    "Nakanishi2015": DatasetSpec(
+        key="Nakanishi2015", slug="nakanishi2015",
+        default_root="ssvep_processed_nakanishi2015",
+        reference_family="Nakanishi2015_12JFPM",
+        aliases=("Nakanishi2015", "12JFPM_SSVEP"),
+        intended_role="12_target_ssvep_classification_benchmark",
+        original_subject_count=10, historical_local_subject_count=9,
+        historical_local_trials=1620, historical_local_channels=8,
+        historical_local_samples=1001, expected_classes=12,
+        expected_sfreq_hz=250.0,
+    ),
+    "Wang2016": DatasetSpec(
+        key="Wang2016", slug="wang2016",
+        default_root="ssvep_processed_wang2016",
+        reference_family="Wang_40_target_benchmark",
+        aliases=("Wang2016", "Wang2017 benchmark"),
+        intended_role="40_target_ssvep_classification_benchmark",
+        original_subject_count=35, historical_local_subject_count=34,
+        historical_local_trials=8160, historical_local_channels=64,
+        historical_local_samples=1251, expected_classes=40,
+        expected_sfreq_hz=250.0,
+    ),
+}
+
+DATASET_ORDER = list(DATASET_SPECS)
+DEFAULT_OUTPUT_DIR = Path("results_new/dataset_inventory/ssvep")
+CANONICAL_NPZ_NAME = "ssvep_dataset_raw_trials.npz"
+CANONICAL_METADATA_NAME = "ssvep_trial_metadata.csv"
+
+MAMEM_COMMAND_MAP = {
+    "6.66": "LEFT", "7.50": "RIGHT", "8.57": "STOP",
+    "10.00": "CONFIRM", "12.00": "CANCEL",
 }
 
 
-def parse_subjects(values: Optional[Sequence[str]]) -> Optional[List[int]]:
-    """Parse CLI subject list. Returns None for all subjects."""
-    if not values or len(values) == 0:
-        return [1, 2]  # safe quick default
-    if len(values) == 1 and values[0].lower() == "all":
-        return None
-    try:
-        return [int(v) for v in values]
-    except ValueError as exc:
-        raise argparse.ArgumentTypeError(
-            "Subjects must be integers or the single keyword 'all'."
-        ) from exc
+# ----------------------------------------------------------------------
+# ARGOMENTI
+# ----------------------------------------------------------------------
 
 
-def import_dataset_class(dataset_name: str):
-    """Dynamically import the requested MOABB dataset class."""
-    if dataset_name not in SUPPORTED_DATASETS:
-        raise ValueError(f"Unsupported dataset {dataset_name!r}. Options: {list(SUPPORTED_DATASETS)}")
-    class_name = SUPPORTED_DATASETS[dataset_name]["class_name"]
-    try:
-        import moabb
-        try:
-            moabb.set_log_level("warning")
-        except Exception:
-            pass
-        from moabb import datasets as moabb_datasets
-    except Exception as exc:
-        raise RuntimeError(
-            "Could not import MOABB. Install it with: python -m pip install moabb"
-        ) from exc
-
-    if not hasattr(moabb_datasets, class_name):
-        raise RuntimeError(
-            f"Your installed MOABB version does not expose moabb.datasets.{class_name}. "
-            "Try: python -m pip install -U moabb"
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        description=(
+            "Inventario read-only, validazione e provenance dei dataset "
+            "SSVEP locali. Non scarica dati e non addestra modelli."
         )
-    return getattr(moabb_datasets, class_name)
+    )
+    parser.add_argument(
+        "--datasets", nargs="+", default=["all"],
+        help="all oppure uno o più tra MAMEM1 Nakanishi2015 Wang2016.",
+    )
+    parser.add_argument(
+        "--mamem-dir", "--mamem_dir", dest="mamem_dir", type=Path,
+        default=Path(DATASET_SPECS["MAMEM1"].default_root),
+    )
+    parser.add_argument(
+        "--nakanishi-dir", "--nakanishi_dir", dest="nakanishi_dir", type=Path,
+        default=Path(DATASET_SPECS["Nakanishi2015"].default_root),
+    )
+    parser.add_argument(
+        "--wang-dir", "--wang_dir", dest="wang_dir", type=Path,
+        default=Path(DATASET_SPECS["Wang2016"].default_root),
+    )
+    parser.add_argument(
+        "--output-dir", "--output_dir", dest="output_dir", type=Path,
+        default=DEFAULT_OUTPUT_DIR,
+    )
+    parser.add_argument(
+        "--exclusion-reasons", "--exclusion_reasons",
+        dest="exclusion_reasons", type=Path, default=None,
+        help=(
+            "JSON opzionale dataset -> subject_id -> reason. In assenza del "
+            "file la ragione dei soggetti mancanti resta non documentata."
+        ),
+    )
+    parser.add_argument(
+        "--skip-content-hash", action="store_true",
+        help="Salta SHA-256 degli input grandi; dimensioni e mtime restano registrati.",
+    )
+    parser.add_argument("--figure-dpi", type=int, default=300)
+    parser.add_argument("--strict", action="store_true")
+    parser.add_argument("--overwrite", action="store_true")
+    args = parser.parse_args()
 
-
-def make_ssvep_paradigm(filters: Tuple[float, float], tmin: float, tmax: float, resample: Optional[float]):
-    """Create an SSVEP paradigm object, compatible with multiple MOABB versions."""
-    try:
-        from moabb.paradigms.ssvep import BaseSSVEP
-        return BaseSSVEP(filters=(filters,), tmin=tmin, tmax=tmax, resample=resample)
-    except Exception:
-        # Fallback for versions where SSVEP is exported at moabb.paradigms level.
-        from moabb.paradigms import SSVEP
-        return SSVEP(filters=(filters,), tmin=tmin, tmax=tmax, resample=resample)
-
-
-def normalize_label(label) -> str:
-    """Normalize labels from MOABB into stable string keys."""
-    if isinstance(label, bytes):
-        label = label.decode("utf-8")
-    s = str(label).strip()
-    # Common case: frequency labels may come back as float-like strings.
-    try:
-        f = float(s)
-        # Preserve two decimals for MAMEM-style labels, but compact integers for Kalunga-style labels.
-        if abs(f - round(f)) < 1e-8:
-            return str(int(round(f)))
-        return f"{f:.2f}"
-    except ValueError:
-        return s
-
-
-def canonicalize_label_for_mapping(label: str, mapping: Dict[str, str]) -> str:
-    """Try to match a normalized label to a command mapping key."""
-    if label in mapping:
-        return label
-    try:
-        f = float(label)
-        candidates = [label, f"{f:.2f}", f"{f:.1f}", str(int(round(f))) if abs(f - round(f)) < 1e-8 else None]
-        for c in candidates:
-            if c is not None and c in mapping:
-                return c
-    except ValueError:
-        pass
-    return label
-
-
-def infer_frequency_hz(label: str) -> float:
-    try:
-        return float(label)
-    except ValueError:
-        return np.nan
-
-
-def safe_column(meta: pd.DataFrame, name: str, fallback):
-    if name in meta.columns:
-        return meta[name].values
-    return np.full(len(meta), fallback)
-
-
-def plot_class_distribution(class_counts: pd.DataFrame, out_path: Path, title: str):
-    fig, ax = plt.subplots(figsize=(8, 4.5))
-    ax.bar(class_counts["label"], class_counts["n_trials"])
-    ax.set_title(title)
-    ax.set_xlabel("SSVEP label / stimulation frequency")
-    ax.set_ylabel("Number of trials")
-    ax.tick_params(axis="x", rotation=30)
-    fig.tight_layout()
-    fig.savefig(out_path, dpi=160)
-    plt.close(fig)
-
-
-def plot_trials_by_subject(meta: pd.DataFrame, out_path: Path):
-    if "subject" not in meta.columns:
-        return
-    counts = meta.groupby("subject").size().reset_index(name="n_trials")
-    fig, ax = plt.subplots(figsize=(9, 4.5))
-    ax.bar(counts["subject"].astype(str), counts["n_trials"])
-    ax.set_title("SSVEP trials by subject")
-    ax.set_xlabel("Subject")
-    ax.set_ylabel("Number of trials")
-    fig.tight_layout()
-    fig.savefig(out_path, dpi=160)
-    plt.close(fig)
-
-
-def plot_psd_by_class(
-    X: np.ndarray,
-    labels: np.ndarray,
-    sfreq: float,
-    out_path: Path,
-    max_trials_per_class: int = 30,
-    fmin: float = 4.0,
-    fmax: float = 45.0,
-):
-    """Plot average PSD by class, averaged over selected trials and channels."""
-    rng = np.random.default_rng(RANDOM_STATE)
-    unique_labels = list(dict.fromkeys(labels.tolist()))
-
-    fig, ax = plt.subplots(figsize=(9, 5))
-    for lab in unique_labels:
-        idx = np.where(labels == lab)[0]
-        if len(idx) == 0:
-            continue
-        if len(idx) > max_trials_per_class:
-            idx = rng.choice(idx, size=max_trials_per_class, replace=False)
-
-        # Average Welch PSD across selected trials and channels.
-        psds = []
-        for i in idx:
-            freqs, pxx = welch(X[i], fs=sfreq, nperseg=min(int(sfreq * 2), X.shape[-1]), axis=-1)
-            psds.append(pxx.mean(axis=0))
-        mean_psd = np.mean(psds, axis=0)
-        mask = (freqs >= fmin) & (freqs <= fmax)
-        ax.plot(freqs[mask], 10 * np.log10(mean_psd[mask] + 1e-20), label=str(lab))
-
-    ax.set_title("Mean EEG power spectrum by SSVEP class")
-    ax.set_xlabel("Frequency (Hz)")
-    ax.set_ylabel("Power spectral density (dB)")
-    ax.legend(title="Label", fontsize=8)
-    fig.tight_layout()
-    fig.savefig(out_path, dpi=160)
-    plt.close(fig)
-
-
-def build_metadata(
-    moabb_meta: pd.DataFrame,
-    labels: np.ndarray,
-    label_to_id: Dict[str, int],
-    label_to_command: Dict[str, str],
-) -> pd.DataFrame:
-    label_norm = np.array([normalize_label(x) for x in labels])
-    label_key = np.array([canonicalize_label_for_mapping(x, label_to_command) for x in label_norm])
-
-    out = pd.DataFrame({
-        "trial_index": np.arange(len(labels), dtype=int),
-        "label": label_key,
-        "label_id": [label_to_id[x] for x in label_key],
-        "frequency_hz": [infer_frequency_hz(x) for x in label_key],
-        "command": [label_to_command.get(x, f"CMD_{label_to_id[x]}") for x in label_key],
-    })
-
-    for col in ["subject", "session", "run"]:
-        if col in moabb_meta.columns:
-            out[col] = moabb_meta[col].values
+    requested = []
+    for value in args.datasets:
+        if value.lower() == "all":
+            requested.extend(DATASET_ORDER)
         else:
-            out[col] = "unknown"
+            matches = [key for key in DATASET_ORDER if key.lower() == value.lower()]
+            if not matches:
+                parser.error(
+                    f"Dataset sconosciuto: {value}. Opzioni: all, "
+                    + ", ".join(DATASET_ORDER)
+                )
+            requested.append(matches[0])
+    args.datasets = list(dict.fromkeys(requested))
+    if args.figure_dpi < 72:
+        parser.error("--figure-dpi deve essere >= 72.")
+    return args
 
-    # Preserve all original MOABB metadata columns with a prefix to avoid name collisions.
-    for col in moabb_meta.columns:
-        prefixed = f"moabb_{col}"
-        if prefixed not in out.columns:
-            out[prefixed] = moabb_meta[col].values
-    return out
+
+# ----------------------------------------------------------------------
+# SUPPORTO FILE E SERIALIZZAZIONE
+# ----------------------------------------------------------------------
 
 
-def summarize_dataset(X: np.ndarray, meta: pd.DataFrame, sfreq: float, dataset_name: str) -> Dict:
-    labels = meta["label"].astype(str).tolist()
-    commands = meta["command"].astype(str).tolist()
-    subjects = sorted(meta["subject"].astype(str).unique().tolist()) if "subject" in meta.columns else []
+def json_sanitize(value: Any) -> Any:
+    if isinstance(value, dict):
+        return {str(key): json_sanitize(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [json_sanitize(item) for item in value]
+    if isinstance(value, Path):
+        return str(value)
+    if isinstance(value, np.ndarray):
+        return json_sanitize(value.tolist())
+    if isinstance(value, (np.integer, np.bool_)):
+        return value.item()
+    if isinstance(value, (float, np.floating)):
+        scalar = float(value)
+        return scalar if np.isfinite(scalar) else None
+    return value
+
+
+def write_json(payload: Any, path: Path) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        json.dumps(
+            json_sanitize(payload), indent=2, ensure_ascii=False, allow_nan=False
+        ),
+        encoding="utf-8",
+    )
+
+
+def sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(8 * 1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def file_record(path: Path, skip_hash: bool) -> dict[str, Any]:
+    exists = path.is_file()
     return {
-        "dataset": dataset_name,
-        "n_trials": int(X.shape[0]),
-        "n_channels": int(X.shape[1]),
-        "n_times": int(X.shape[2]),
-        "sampling_rate_hz": float(sfreq),
-        "duration_seconds": float(X.shape[2] / sfreq),
-        "n_classes": int(meta["label"].nunique()),
-        "labels": sorted(set(labels), key=lambda x: (infer_frequency_hz(x) if not np.isnan(infer_frequency_hz(x)) else 9999, x)),
-        "commands": sorted(set(commands)),
-        "n_subjects_loaded": len(subjects),
-        "subjects_loaded": subjects,
+        "path": str(path.resolve()), "exists": exists,
+        "size_bytes": int(path.stat().st_size) if exists else None,
+        "modified_utc": (
+            datetime.fromtimestamp(path.stat().st_mtime, timezone.utc).isoformat()
+            if exists else None
+        ),
+        "sha256": sha256_file(path) if exists and not skip_hash else None,
+        "hash_status": (
+            "computed" if exists and not skip_hash
+            else "skipped_by_user" if exists else "file_missing"
+        ),
     }
 
 
-def main(argv: Optional[Sequence[str]] = None) -> int:
-    parser = argparse.ArgumentParser(description="Load and inspect an SSVEP dataset using MOABB.")
-    parser.add_argument("--dataset", choices=sorted(SUPPORTED_DATASETS), default="MAMEM1")
-    parser.add_argument("--subjects", nargs="*", default=["1", "2"], help="Subject IDs, or 'all'. Default: 1 2 for quick testing.")
-    parser.add_argument("--tmin", type=float, default=0.0)
-    parser.add_argument("--tmax", type=float, default=None, help="Epoch end in seconds. Default depends on dataset.")
-    parser.add_argument("--resample", type=float, default=None, help="Resample rate. Default depends on dataset.")
-    parser.add_argument("--low_freq", type=float, default=5.0)
-    parser.add_argument("--high_freq", type=float, default=45.0)
-    parser.add_argument("--output_dir", type=str, default="ssvep_processed")
-    parser.add_argument("--results_dir", type=str, default="results/ssvep_dataset")
-    parser.add_argument("--save_npz", action="store_true", default=True, help="Save extracted X/y arrays as NPZ. Default: true.")
-    parser.add_argument("--no_save_npz", dest="save_npz", action="store_false")
-    args = parser.parse_args(argv)
+def preflight_output(path: Path, overwrite: bool) -> None:
+    if path.exists() and any(path.iterdir()):
+        if not overwrite:
+            raise FileExistsError(
+                f"Output non vuoto: {path}. Usare --overwrite per rigenerare "
+                "solo l'inventario SSVEP."
+            )
+        shutil.rmtree(path)
+    path.mkdir(parents=True, exist_ok=True)
 
-    config = SUPPORTED_DATASETS[args.dataset]
-    subjects = parse_subjects(args.subjects)
-    tmax = args.tmax if args.tmax is not None else float(config["default_tmax"])
-    resample = args.resample if args.resample is not None else float(config["default_resample"])
 
-    output_dir = Path(args.output_dir)
-    results_dir = Path(args.results_dir)
-    output_dir.mkdir(parents=True, exist_ok=True)
-    results_dir.mkdir(parents=True, exist_ok=True)
+def load_exclusion_reasons(path: Path | None) -> dict[str, dict[str, str]]:
+    if path is None:
+        return {}
+    if not path.is_file():
+        raise FileNotFoundError(f"File exclusion reasons non trovato: {path}")
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(payload, dict):
+        raise ValueError("--exclusion-reasons deve contenere un oggetto JSON.")
+    normalized: dict[str, dict[str, str]] = {}
+    for dataset, reasons in payload.items():
+        if not isinstance(reasons, dict):
+            raise ValueError(
+                f"Le ragioni per {dataset} devono essere un oggetto subject->reason."
+            )
+        normalized[str(dataset)] = {
+            str(subject): str(reason) for subject, reason in reasons.items()
+        }
+    return normalized
 
-    print("=" * 80)
-    print("SSVEP DATASET STEP")
-    print("=" * 80)
-    print(f"Dataset          : {args.dataset}")
-    print(f"Description      : {config['description']}")
-    print(f"Subjects         : {'all' if subjects is None else subjects}")
-    print(f"Epoch interval   : {args.tmin:.2f} to {tmax:.2f} s")
-    print(f"Bandpass         : {args.low_freq:.2f}-{args.high_freq:.2f} Hz")
-    print(f"Resample         : {resample} Hz")
-    print("Note             : first run may download data through MOABB/MNE.")
-    print("=" * 80)
 
-    DatasetClass = import_dataset_class(args.dataset)
-    dataset = DatasetClass()
+def root_for_dataset(dataset: str, args: argparse.Namespace) -> Path:
+    return {
+        "MAMEM1": args.mamem_dir,
+        "Nakanishi2015": args.nakanishi_dir,
+        "Wang2016": args.wang_dir,
+    }[dataset]
 
-    paradigm = make_ssvep_paradigm(
-        filters=(args.low_freq, args.high_freq),
-        tmin=args.tmin,
-        tmax=tmax,
-        resample=resample,
+
+# ----------------------------------------------------------------------
+# NORMALIZZAZIONE DI LABEL E SOGGETTI
+# ----------------------------------------------------------------------
+
+
+def normalize_label(value: Any) -> str:
+    if isinstance(value, bytes):
+        value = value.decode("utf-8")
+    text = str(value).strip()
+    try:
+        number = float(text)
+    except ValueError:
+        return text
+    if abs(number - round(number)) < 1e-10:
+        return str(int(round(number)))
+    return f"{number:.8f}".rstrip("0").rstrip(".")
+
+
+def numeric_label(value: Any) -> float:
+    try:
+        return float(normalize_label(value))
+    except ValueError:
+        return float("nan")
+
+
+def mixed_sort_key(value: Any) -> tuple[int, float | str]:
+    text = normalize_label(value)
+    try:
+        return 0, float(text)
+    except ValueError:
+        return 1, text
+
+
+def normalize_subject_id(value: Any) -> str:
+    text = str(value).strip()
+    try:
+        number = float(text)
+        if np.isfinite(number) and abs(number - round(number)) < 1e-10:
+            return str(int(round(number)))
+    except ValueError:
+        pass
+    return text
+
+
+def resolve_label_column(metadata: pd.DataFrame) -> str | None:
+    for column in ["label", "frequency_hz", "target", "class_name"]:
+        if column in metadata.columns:
+            return column
+    return None
+
+
+# ----------------------------------------------------------------------
+# CONTROLLI
+# ----------------------------------------------------------------------
+
+
+def check_row(
+    dataset: str, check: str, category: str, severity: str,
+    expected: Any, observed: Any, passed: bool, detail: str,
+) -> dict[str, Any]:
+    return {
+        "dataset": dataset, "check": check, "category": category,
+        "severity": severity, "expected": expected, "observed": observed,
+        "passed": bool(passed), "detail": detail,
+    }
+
+
+def array_is_finite_in_batches(array: np.ndarray, batch_size: int = 128) -> bool:
+    """Evita un grande array booleano temporaneo sui benchmark più estesi."""
+    for start in range(0, len(array), batch_size):
+        if not np.isfinite(array[start:start + batch_size]).all():
+            return False
+    return True
+
+
+def historical_reference_checks(
+    spec: DatasetSpec, shape: tuple[int, int, int], n_subjects: int,
+    n_classes: int, sfreq: float,
+) -> list[dict[str, Any]]:
+    observed = {
+        "historical_local_trials": shape[0],
+        "historical_local_channels": shape[1],
+        "historical_local_samples": shape[2],
+        "historical_local_subject_count": n_subjects,
+        "expected_classes": n_classes, "expected_sfreq_hz": sfreq,
+    }
+    expected = {
+        "historical_local_trials": spec.historical_local_trials,
+        "historical_local_channels": spec.historical_local_channels,
+        "historical_local_samples": spec.historical_local_samples,
+        "historical_local_subject_count": spec.historical_local_subject_count,
+        "expected_classes": spec.expected_classes,
+        "expected_sfreq_hz": spec.expected_sfreq_hz,
+    }
+    rows = []
+    for name, expected_value in expected.items():
+        observed_value = observed[name]
+        passed = bool(np.isclose(observed_value, expected_value))
+        rows.append(check_row(
+            spec.key, name, "historical_local_profile", "reference",
+            expected_value, observed_value, passed,
+            "Controllo di regressione rispetto all'estrazione locale storica; "
+            "una differenza richiede documentazione ma non implica invalidità.",
+        ))
+    return rows
+
+
+def subject_coverage_table(
+    spec: DatasetSpec, local_subjects: list[str],
+    exclusion_reasons: dict[str, dict[str, str]],
+) -> pd.DataFrame:
+    local_set = set(local_subjects)
+    reasons = exclusion_reasons.get(spec.key, {})
+    rows = []
+    for subject_number in range(1, spec.original_subject_count + 1):
+        subject = str(subject_number)
+        included = subject in local_set
+        documented_reason = reasons.get(subject)
+        rows.append({
+            "dataset": spec.key, "subject": subject,
+            "coverage_status": "included" if included else "missing_from_local_extraction",
+            "exclusion_reason": (
+                None if included else documented_reason
+                or "not_documented_in_available_artifacts"
+            ),
+            "reason_status": (
+                "not_applicable" if included else
+                "documented" if documented_reason else "not_documented"
+            ),
+            "identity_assumption": (
+                f"Original subjects assumed to use numeric identifiers 1.."
+                f"{spec.original_subject_count}."
+            ),
+        })
+    original_set = {str(i) for i in range(1, spec.original_subject_count + 1)}
+    for subject in sorted(local_set.difference(original_set), key=mixed_sort_key):
+        rows.append({
+            "dataset": spec.key, "subject": subject,
+            "coverage_status": "local_identifier_outside_assumed_original_range",
+            "exclusion_reason": None,
+            "reason_status": "requires_identity_review",
+            "identity_assumption": (
+                f"Original subjects assumed to use numeric identifiers 1.."
+                f"{spec.original_subject_count}."
+            ),
+        })
+    return pd.DataFrame(rows)
+
+
+# ----------------------------------------------------------------------
+# FIGURE DIAGNOSTICHE
+# ----------------------------------------------------------------------
+
+
+def save_figure_pair(
+    figure: plt.Figure, directory: Path, stem: str, dpi: int
+) -> list[Path]:
+    directory.mkdir(parents=True, exist_ok=True)
+    png, pdf = directory / f"{stem}.png", directory / f"{stem}.pdf"
+    figure.savefig(png, dpi=dpi, bbox_inches="tight")
+    figure.savefig(pdf, bbox_inches="tight")
+    plt.close(figure)
+    return [png, pdf]
+
+
+def plot_class_distribution(
+    frame: pd.DataFrame, dataset: str, directory: Path, dpi: int
+) -> list[Path]:
+    width = max(9, min(20, 6 + 0.35 * len(frame)))
+    figure, axis = plt.subplots(figsize=(width, 5.2))
+    axis.bar(frame["label"].astype(str), frame["n_trials"], color="#2878B5")
+    axis.set_title(f"{dataset}: local class distribution")
+    axis.set_xlabel("SSVEP target label")
+    axis.set_ylabel("Trials")
+    axis.tick_params(axis="x", rotation=70 if len(frame) > 15 else 35)
+    axis.grid(axis="y", alpha=0.25)
+    figure.tight_layout()
+    return save_figure_pair(figure, directory, "class_distribution", dpi)
+
+
+def plot_subject_distribution(
+    frame: pd.DataFrame, dataset: str, directory: Path, dpi: int
+) -> list[Path]:
+    width = max(9, min(20, 6 + 0.32 * len(frame)))
+    figure, axis = plt.subplots(figsize=(width, 5.2))
+    axis.bar(frame["subject"].astype(str), frame["n_trials"], color="#3C9D5A")
+    axis.set_title(f"{dataset}: local trials per subject")
+    axis.set_xlabel("Subject")
+    axis.set_ylabel("Trials")
+    axis.tick_params(axis="x", rotation=60 if len(frame) > 20 else 0)
+    axis.grid(axis="y", alpha=0.25)
+    figure.tight_layout()
+    return save_figure_pair(figure, directory, "subject_distribution", dpi)
+
+
+def plot_subject_class_heatmap(
+    frame: pd.DataFrame, dataset: str, directory: Path, dpi: int
+) -> list[Path] | None:
+    if frame.empty:
+        return None
+    matrix = frame.pivot(index="subject", columns="label_id", values="n_trials").fillna(0)
+    matrix = matrix.reindex(sorted(matrix.index, key=mixed_sort_key))
+    figure, axis = plt.subplots(
+        figsize=(max(9, 0.35 * len(matrix.columns) + 5),
+                 max(5, 0.28 * len(matrix.index) + 3))
     )
+    image = axis.imshow(matrix.to_numpy(float), aspect="auto", cmap="Blues")
+    axis.set_title(f"{dataset}: trials by subject and target")
+    axis.set_xlabel("Target label ID")
+    axis.set_ylabel("Subject")
+    axis.set_xticks(range(len(matrix.columns)), matrix.columns, rotation=70)
+    axis.set_yticks(range(len(matrix.index)), matrix.index)
+    figure.colorbar(image, ax=axis, label="Trials")
+    figure.tight_layout()
+    return save_figure_pair(figure, directory, "subject_class_heatmap", dpi)
+
+
+def plot_global_structure(
+    registry: pd.DataFrame, directory: Path, dpi: int
+) -> list[Path] | None:
+    valid = registry[registry["status"].isin([
+        "complete_and_validated", "complete_with_reference_deviations"
+    ])].copy()
+    if valid.empty:
+        return None
+    metrics = [
+        ("local_trials", "Trials", True),
+        ("local_subjects", "Subjects", False),
+        ("local_channels", "EEG channels", True),
+        ("local_samples", "Samples per trial", True),
+        ("local_classes", "Targets", False),
+    ]
+    figure, axes = plt.subplots(2, 3, figsize=(16, 9))
+    axes_flat = axes.ravel()
+    colors = ["#2878B5", "#3C9D5A", "#E07A35"][:len(valid)]
+    for axis, (column, title, log_scale) in zip(axes_flat, metrics):
+        axis.bar(valid["dataset"], valid[column], color=colors)
+        axis.set_title(title)
+        axis.tick_params(axis="x", rotation=20)
+        if log_scale and (valid[column] > 0).all():
+            axis.set_yscale("log")
+        axis.grid(axis="y", alpha=0.25)
+    axes_flat[-1].axis("off")
+    figure.suptitle("Local SSVEP dataset structures — descriptive, not performance")
+    figure.tight_layout()
+    return save_figure_pair(figure, directory, "dataset_structure_comparison", dpi)
+
+
+# ----------------------------------------------------------------------
+# INVENTARIO DI UN SINGOLO DATASET
+# ----------------------------------------------------------------------
+
+
+def incomplete_result(
+    spec: DatasetSpec, root: Path, status: str,
+    npz_file: dict[str, Any], metadata_file: dict[str, Any],
+) -> dict[str, Any]:
+    return {
+        "dataset": spec.key, "reference_family": spec.reference_family,
+        "aliases": " | ".join(spec.aliases), "intended_role": spec.intended_role,
+        "original_subjects": spec.original_subject_count, "local_subjects": np.nan,
+        "local_trials": np.nan, "local_channels": np.nan, "local_samples": np.nan,
+        "local_classes": np.nan, "sfreq_hz": np.nan,
+        "duration_seconds_samples_over_sfreq": np.nan,
+        "missing_subjects": None, "missing_subject_reasons": None,
+        "status": status, "local_root": str(root),
+        "npz_sha256": npz_file["sha256"],
+        "metadata_sha256": metadata_file["sha256"],
+    }
+
+
+def inventory_dataset(
+    spec: DatasetSpec, root: Path, output_root: Path,
+    exclusion_reasons: dict[str, dict[str, str]], args: argparse.Namespace,
+) -> dict[str, Any]:
+    root = root.resolve()
+    dataset_output = output_root / spec.slug
+    dataset_output.mkdir(parents=True, exist_ok=True)
+    figures_dir = dataset_output / "figures"
+    npz_path = root / CANONICAL_NPZ_NAME
+    metadata_path = root / CANONICAL_METADATA_NAME
+    npz_file = file_record(npz_path, args.skip_content_hash)
+    metadata_file = file_record(metadata_path, args.skip_content_hash)
+    checks: list[dict[str, Any]] = [
+        check_row(spec.key, "npz_exists", "input", "critical", True,
+                  npz_path.is_file(), npz_path.is_file(), str(npz_path)),
+        check_row(spec.key, "metadata_exists", "input", "critical", True,
+                  metadata_path.is_file(), metadata_path.is_file(), str(metadata_path)),
+    ]
+    if not npz_path.is_file() or not metadata_path.is_file():
+        pd.DataFrame(checks).to_csv(dataset_output / "validation_checks.csv", index=False)
+        manifest = {
+            "schema_version": "1.0", "dataset": asdict(spec),
+            "status": "missing_required_input", "local_root": str(root),
+            "input_files": {"npz": npz_file, "metadata": metadata_file},
+        }
+        write_json(manifest, dataset_output / "dataset_manifest.json")
+        return {"registry": incomplete_result(
+            spec, root, "missing_required_input", npz_file, metadata_file
+        ), "checks": checks, "manifest": manifest}
 
     try:
-        X, y, moabb_meta = paradigm.get_data(dataset=dataset, subjects=subjects)
-    except TypeError:
-        # Fallback for older versions that may not accept subjects in get_data.
-        if subjects is not None and hasattr(dataset, "subject_list"):
-            dataset.subject_list = subjects
-        X, y, moabb_meta = paradigm.get_data(dataset=dataset)
+        metadata = pd.read_csv(metadata_path)
+        npz_rows, arrays = [], {}
+        skipped_object_keys = []
 
-    if not isinstance(moabb_meta, pd.DataFrame):
-        moabb_meta = pd.DataFrame(moabb_meta)
+        # Carica in sicurezza gli array numerici. Le vecchie chiavi object
+        # vengono registrate ma non deserializzate tramite pickle.
+        with np.load(npz_path, allow_pickle=False) as archive:
+            for key in archive.files:
+                try:
+                    array = np.asarray(archive[key])
+                except ValueError as error:
+                    if "Object arrays cannot be loaded" not in str(error):
+                        raise
+                    skipped_object_keys.append(key)
+                    npz_rows.append({
+                        "key": key,
+                        "shape": "not_loaded",
+                        "dtype": "legacy_object_array",
+                        "nbytes_uncompressed": np.nan,
+                    })
+                    continue
 
-    y_norm = np.array([normalize_label(label) for label in y])
-    mapping = config["label_to_command"]
-    y_key = np.array([canonicalize_label_for_mapping(label, mapping) for label in y_norm])
-    unique_labels = sorted(set(y_key), key=lambda x: (infer_frequency_hz(x) if not np.isnan(infer_frequency_hz(x)) else 9999, x))
-    label_to_id = {lab: i for i, lab in enumerate(unique_labels)}
-    y_id = np.array([label_to_id[lab] for lab in y_key], dtype=np.int64)
-    id_to_label = {int(v): k for k, v in label_to_id.items()}
-    id_to_command = {int(label_to_id[k]): mapping.get(k, f"CMD_{label_to_id[k]}") for k in unique_labels}
+                npz_rows.append({
+                    "key": key,
+                    "shape": str(tuple(array.shape)),
+                    "dtype": str(array.dtype),
+                    "nbytes_uncompressed": int(array.nbytes),
+                })
+                if key in {"X", "y", "labels", "commands", "sfreq", "dataset"}:
+                    arrays[key] = array
 
-    trial_meta = build_metadata(moabb_meta, y, label_to_id, mapping)
+        checks.append(check_row(
+            spec.key,
+            "legacy_object_arrays_not_deserialized",
+            "input",
+            "information",
+            "no pickle deserialization",
+            skipped_object_keys or "none_present",
+            True,
+            "Le chiavi object legacy sono ignorate; X, y e metadata CSV "
+            "restano le fonti canoniche.",
+        ))
 
-    # Save metadata and summaries.
-    trial_meta_path = output_dir / "ssvep_trial_metadata.csv"
-    trial_meta.to_csv(trial_meta_path, index=False)
+        pd.DataFrame(npz_rows).to_csv(
+            dataset_output / "npz_key_inventory.csv", index=False
+        )
 
-    class_counts = (
-        trial_meta.groupby(["label", "label_id", "frequency_hz", "command"], dropna=False)
-        .size()
-        .reset_index(name="n_trials")
-        .sort_values(["label_id"])
+        required_keys = {"X", "y"}
+        missing_keys = sorted(required_keys.difference(arrays))
+        checks.append(check_row(
+            spec.key, "required_npz_keys", "structure", "critical",
+            sorted(required_keys), missing_keys or "all_present", not missing_keys,
+            "X e y sono necessari per tutte le pipeline successive.",
+        ))
+        if missing_keys:
+            raise ValueError(f"Missing required NPZ keys: {missing_keys}")
+
+        X = arrays["X"]
+        y_raw = np.asarray(arrays["y"]).reshape(-1)
+        checks.append(check_row(
+            spec.key, "X_is_three_dimensional", "structure", "critical",
+            "(trials, channels, samples)", tuple(X.shape), X.ndim == 3,
+            "La convenzione canonica è trials x channels x samples.",
+        ))
+        if X.ndim != 3:
+            raise ValueError(f"X must be 3-D, observed {X.shape}")
+
+        n_trials, n_channels, n_samples = map(int, X.shape)
+        checks.extend([
+            check_row(spec.key, "X_y_trial_count", "structure", "critical",
+                      n_trials, len(y_raw), len(y_raw) == n_trials,
+                      "Ogni epoca EEG deve avere esattamente un target."),
+            check_row(spec.key, "X_metadata_row_count", "structure", "critical",
+                      n_trials, len(metadata), len(metadata) == n_trials,
+                      "I metadata devono essere allineati trial-wise con X."),
+        ])
+
+        y_numeric = pd.to_numeric(pd.Series(y_raw), errors="coerce")
+        y_finite = bool(y_numeric.notna().all())
+        y_integer = bool(
+            y_finite and np.allclose(y_numeric.to_numpy(float),
+                                     np.round(y_numeric.to_numpy(float)))
+        )
+        y = y_numeric.to_numpy(int) if y_integer else np.array([], dtype=int)
+        class_ids = sorted(np.unique(y).tolist()) if y_integer else []
+        contiguous = class_ids == list(range(len(class_ids)))
+        checks.extend([
+            check_row(spec.key, "finite_integer_targets", "target", "critical",
+                      True, y_finite and y_integer, y_finite and y_integer,
+                      "I target canonici devono essere ID interi finiti."),
+            check_row(spec.key, "contiguous_target_ids", "target", "critical",
+                      list(range(len(class_ids))), class_ids, contiguous,
+                      "Gli ID devono essere contigui da 0 a K-1."),
+        ])
+
+        signal_finite = bool(array_is_finite_in_batches(X))
+        checks.append(check_row(
+            spec.key, "finite_eeg_samples", "signal", "critical",
+            True, signal_finite, signal_finite,
+            "NaN o inf negli array invalidano feature e training.",
+        ))
+
+        if "sfreq" in arrays:
+            sfreq = float(np.asarray(arrays["sfreq"]).reshape(-1)[0])
+            sfreq_source = "npz:sfreq"
+        else:
+            sfreq, sfreq_source = float("nan"), "missing"
+        checks.append(check_row(
+            spec.key, "valid_sampling_frequency", "signal", "critical",
+            "> 0 Hz", sfreq, bool(np.isfinite(sfreq) and sfreq > 0),
+            f"Sampling frequency source: {sfreq_source}.",
+        ))
+
+        if "subject" not in metadata.columns:
+            local_subjects: list[str] = []
+            checks.append(check_row(
+                spec.key, "metadata_subject_column", "metadata", "critical",
+                "subject", list(metadata.columns), False,
+                "La generalizzazione subject-independent richiede subject IDs.",
+            ))
+        else:
+            local_subjects = sorted(
+                metadata["subject"].map(normalize_subject_id).dropna().unique().tolist(),
+                key=mixed_sort_key,
+            )
+            valid_subjects = bool(local_subjects and all(
+                subject.lower() not in {"", "nan", "none", "unknown"}
+                for subject in local_subjects
+            ))
+            checks.append(check_row(
+                spec.key, "valid_subject_identifiers", "metadata", "critical",
+                True, local_subjects, valid_subjects,
+                "Gli split LOSO dipendono da identificativi soggetto affidabili.",
+            ))
+
+        if "trial_index" in metadata.columns:
+            trial_index = pd.to_numeric(metadata["trial_index"], errors="coerce")
+            valid_trial_index = bool(
+                trial_index.notna().all() and not trial_index.duplicated().any()
+                and set(trial_index.astype(int)) == set(range(n_trials))
+            )
+        else:
+            valid_trial_index = False
+        checks.append(check_row(
+            spec.key, "canonical_trial_index", "metadata", "critical",
+            f"unique integers 0..{n_trials - 1}",
+            "valid" if valid_trial_index else "missing_or_invalid",
+            valid_trial_index,
+            "trial_index collega predizioni, metadata e audit futuri.",
+        ))
+
+        if "label_id" in metadata.columns and y_integer and len(metadata) == n_trials:
+            metadata_y = pd.to_numeric(metadata["label_id"], errors="coerce")
+            label_id_match = bool(
+                metadata_y.notna().all()
+                and np.array_equal(metadata_y.to_numpy(int), y)
+            )
+        else:
+            label_id_match = False
+        checks.append(check_row(
+            spec.key, "metadata_label_id_matches_npz_y", "metadata", "critical",
+            True, label_id_match, label_id_match,
+            "Impedisce disallineamento silenzioso tra target e trial EEG.",
+        ))
+
+        label_column = resolve_label_column(metadata)
+        labels_from_npz = arrays.get("labels")
+        metadata_labels = (
+            metadata[label_column].map(normalize_label).to_numpy(str)
+            if label_column is not None
+            else np.array([str(value) for value in y_raw])
+        )
+        if labels_from_npz is not None and len(labels_from_npz) == len(metadata):
+            npz_labels = np.array([normalize_label(v) for v in labels_from_npz])
+            label_sequence_match = bool(np.array_equal(npz_labels, metadata_labels))
+        else:
+            label_sequence_match = labels_from_npz is None
+        checks.append(check_row(
+            spec.key, "npz_metadata_label_sequence", "metadata", "critical",
+            True, label_sequence_match, label_sequence_match,
+            "Se labels è presente nel NPZ deve coincidere trial-wise con i metadata.",
+        ))
+
+        class_frame = metadata.copy()
+        class_frame["label_id"] = y if len(y) == len(class_frame) else np.nan
+        class_frame["label"] = metadata_labels
+        class_frame["frequency_hz"] = class_frame["label"].map(numeric_label)
+        class_distribution = (
+            class_frame.groupby(["label_id", "label", "frequency_hz"], dropna=False)
+            .size().reset_index(name="n_trials").sort_values("label_id")
+        )
+        class_distribution["fraction"] = class_distribution["n_trials"] / n_trials
+        class_distribution.to_csv(
+            dataset_output / "class_distribution.csv", index=False
+        )
+
+        if "subject" in metadata.columns:
+            metadata_subject = metadata.copy()
+            metadata_subject["subject"] = metadata_subject["subject"].map(
+                normalize_subject_id
+            )
+            metadata_subject["label_id"] = (
+                y if len(y) == len(metadata_subject) else np.nan
+            )
+            metadata_subject["label"] = metadata_labels
+            subject_distribution = (
+                metadata_subject.groupby("subject", dropna=False)
+                .size().reset_index(name="n_trials")
+            )
+            subject_distribution["fraction"] = subject_distribution["n_trials"] / n_trials
+            subject_order = {
+                subject: index for index, subject in enumerate(sorted(
+                    subject_distribution["subject"].tolist(), key=mixed_sort_key
+                ))
+            }
+            subject_distribution["_sort"] = subject_distribution["subject"].map(
+                subject_order
+            )
+            subject_distribution = subject_distribution.sort_values("_sort").drop(
+                columns="_sort"
+            )
+            subject_class = (
+                metadata_subject.groupby(
+                    ["subject", "label_id", "label"], dropna=False
+                ).size().reset_index(name="n_trials")
+            )
+            subject_class["_subject_order"] = subject_class["subject"].map(
+                subject_order
+            )
+            subject_class = subject_class.sort_values(
+                ["_subject_order", "label_id"]
+            ).drop(columns="_subject_order")
+        else:
+            subject_distribution = pd.DataFrame(
+                columns=["subject", "n_trials", "fraction"]
+            )
+            subject_class = pd.DataFrame(
+                columns=["subject", "label_id", "label", "n_trials"]
+            )
+        subject_distribution.to_csv(
+            dataset_output / "subject_distribution.csv", index=False
+        )
+        subject_class.to_csv(
+            dataset_output / "subject_class_distribution.csv", index=False
+        )
+
+        coverage = subject_coverage_table(spec, local_subjects, exclusion_reasons)
+        coverage.to_csv(dataset_output / "subject_coverage.csv", index=False)
+        missing_subjects = coverage.loc[
+            coverage["coverage_status"] == "missing_from_local_extraction", "subject"
+        ].astype(str).tolist()
+        missing_reasons = coverage.loc[
+            coverage["coverage_status"] == "missing_from_local_extraction",
+            ["subject", "exclusion_reason", "reason_status"],
+        ].to_dict(orient="records")
+
+        label_registry = class_distribution[[
+            "label_id", "label", "frequency_hz", "n_trials"
+        ]].copy()
+        if spec.key == "MAMEM1":
+            def mamem_command(label: str) -> str | None:
+                value = numeric_label(label)
+                if not np.isfinite(value):
+                    return None
+                closest = min(
+                    MAMEM_COMMAND_MAP,
+                    key=lambda candidate: abs(float(candidate) - value),
+                )
+                return MAMEM_COMMAND_MAP[closest] if abs(float(closest) - value) < 0.02 else None
+
+            label_registry["illustrative_command"] = label_registry["label"].map(
+                mamem_command
+            )
+            label_registry["mapping_status"] = "illustrative_not_clinically_validated"
+        else:
+            label_registry["illustrative_command"] = None
+            label_registry["mapping_status"] = (
+                "benchmark_target_preserved_no_assistive_mapping_applied"
+            )
+        label_registry["input_semantics"] = (
+            "target label only; stimulation frequency is not supplied as a model feature"
+        )
+        label_registry.to_csv(dataset_output / "label_registry.csv", index=False)
+
+        n_classes = int(len(class_ids))
+        checks.extend(historical_reference_checks(
+            spec, (n_trials, n_channels, n_samples), len(local_subjects),
+            n_classes, sfreq,
+        ))
+        critical_failed = [
+            row for row in checks
+            if row["severity"] == "critical" and not row["passed"]
+        ]
+        reference_failed = [
+            row for row in checks
+            if row["severity"] == "reference" and not row["passed"]
+        ]
+        status = (
+            "invalid_structure" if critical_failed
+            else "complete_with_reference_deviations" if reference_failed
+            else "complete_and_validated"
+        )
+
+        figure_paths: list[str] = []
+        figure_groups = [
+            plot_class_distribution(
+                class_distribution, spec.key, figures_dir, args.figure_dpi
+            ),
+            plot_subject_distribution(
+                subject_distribution, spec.key, figures_dir, args.figure_dpi
+            ) if not subject_distribution.empty else [],
+            plot_subject_class_heatmap(
+                subject_class, spec.key, figures_dir, args.figure_dpi
+            ) or [],
+        ]
+        for paths in figure_groups:
+            figure_paths.extend(str(path.resolve()) for path in paths)
+
+        duration_seconds = (
+            float(n_samples / sfreq) if np.isfinite(sfreq) and sfreq > 0 else None
+        )
+        registry = {
+            "dataset": spec.key, "reference_family": spec.reference_family,
+            "aliases": " | ".join(spec.aliases), "intended_role": spec.intended_role,
+            "original_subjects": spec.original_subject_count,
+            "local_subjects": len(local_subjects), "local_trials": n_trials,
+            "local_channels": n_channels, "local_samples": n_samples,
+            "local_classes": n_classes, "sfreq_hz": sfreq,
+            "duration_seconds_samples_over_sfreq": duration_seconds,
+            "missing_subjects": " | ".join(missing_subjects),
+            "missing_subject_reasons": json.dumps(missing_reasons, ensure_ascii=False),
+            "status": status, "local_root": str(root),
+            "npz_sha256": npz_file["sha256"],
+            "metadata_sha256": metadata_file["sha256"],
+        }
+        manifest = {
+            "schema_version": "1.0",
+            "generated_at_utc": datetime.now(timezone.utc).isoformat(),
+            "dataset": asdict(spec), "status": status, "local_root": str(root),
+            "input_files": {"npz": npz_file, "metadata": metadata_file},
+            "local_observation": {
+                "shape_trials_channels_samples": [n_trials, n_channels, n_samples],
+                "dtype": str(X.dtype),
+                "uncompressed_signal_bytes": int(X.nbytes),
+                "sampling_frequency_hz": sfreq,
+                "sampling_frequency_source": sfreq_source,
+                "duration_seconds_samples_over_sfreq": duration_seconds,
+                "target_ids": class_ids, "n_classes": n_classes,
+                "subjects": local_subjects, "n_subjects": len(local_subjects),
+                "sessions": (
+                    sorted(metadata["session"].astype(str).unique().tolist())
+                    if "session" in metadata.columns else []
+                ),
+                "runs": (
+                    sorted(metadata["run"].astype(str).unique().tolist())
+                    if "run" in metadata.columns else []
+                ),
+            },
+            "original_vs_local": {
+                "original_subject_count": spec.original_subject_count,
+                "local_subject_count": len(local_subjects),
+                "missing_subjects_under_numeric_id_assumption": missing_subjects,
+                "missing_subject_reason_records": missing_reasons,
+                "historical_local_profile": {
+                    "trials": spec.historical_local_trials,
+                    "channels": spec.historical_local_channels,
+                    "samples": spec.historical_local_samples,
+                    "subjects": spec.historical_local_subject_count,
+                },
+            },
+            "semantics": {
+                "frequency_is_target_not_input_feature": True,
+                "assistive_mapping_status": (
+                    "illustrative_not_clinically_validated"
+                    if spec.key == "MAMEM1"
+                    else "not_applied_to_full_benchmark_target_set"
+                ),
+                "classification_result": False, "eda_result": False,
+            },
+            "validation_summary": {
+                "critical_checks": sum(
+                    row["severity"] == "critical" for row in checks
+                ),
+                "critical_failed": len(critical_failed),
+                "reference_checks": sum(
+                    row["severity"] == "reference" for row in checks
+                ),
+                "reference_deviations": len(reference_failed),
+            },
+            "generated_figures": figure_paths,
+        }
+        pd.DataFrame(checks).to_csv(
+            dataset_output / "validation_checks.csv", index=False
+        )
+        write_json(manifest, dataset_output / "dataset_manifest.json")
+        del X
+        return {"registry": registry, "checks": checks, "manifest": manifest}
+    except Exception as error:
+        checks.append(check_row(
+            spec.key, "inventory_exception", "runtime", "critical",
+            "no exception", f"{type(error).__name__}: {error}", False,
+            "Errore catturato per preservare lo stato nel registry.",
+        ))
+        pd.DataFrame(checks).to_csv(
+            dataset_output / "validation_checks.csv", index=False
+        )
+        manifest = {
+            "schema_version": "1.0",
+            "generated_at_utc": datetime.now(timezone.utc).isoformat(),
+            "dataset": asdict(spec), "status": "invalid_or_unreadable",
+            "local_root": str(root),
+            "input_files": {"npz": npz_file, "metadata": metadata_file},
+            "error": f"{type(error).__name__}: {error}",
+        }
+        write_json(manifest, dataset_output / "dataset_manifest.json")
+        return {"registry": incomplete_result(
+            spec, root, "invalid_or_unreadable", npz_file, metadata_file
+        ), "checks": checks, "manifest": manifest}
+
+
+# ----------------------------------------------------------------------
+# MAIN
+# ----------------------------------------------------------------------
+
+
+def main() -> None:
+    args = parse_args()
+    output_dir = args.output_dir.resolve()
+    preflight_output(output_dir, args.overwrite)
+    exclusion_reasons = load_exclusion_reasons(args.exclusion_reasons)
+
+    print("\n" + "=" * 88)
+    print("SSVEP DATASET INVENTORY — ORIGINAL VS LOCAL EXTRACTION")
+    print("=" * 88)
+    print(f"Datasets:       {args.datasets}")
+    print(f"Output:         {output_dir}")
+    print(f"Content hashes: {'skipped' if args.skip_content_hash else 'SHA-256'}")
+    print(f"Strict mode:    {args.strict}")
+
+    results: list[dict[str, Any]] = []
+    for dataset in args.datasets:
+        spec = DATASET_SPECS[dataset]
+        root = root_for_dataset(dataset, args)
+        print(f"\n[{dataset}] reading {root.resolve()}", flush=True)
+        result = inventory_dataset(
+            spec, root, output_dir, exclusion_reasons, args
+        )
+        results.append(result)
+        row = result["registry"]
+        print(f"  status: {row['status']}", flush=True)
+        if pd.notna(row["local_trials"]):
+            print(
+                "  local: "
+                f"trials={int(row['local_trials'])}, "
+                f"channels={int(row['local_channels'])}, "
+                f"samples={int(row['local_samples'])}, "
+                f"subjects={int(row['local_subjects'])}, "
+                f"targets={int(row['local_classes'])}", flush=True,
+            )
+            print(
+                f"  missing subjects: {row['missing_subjects'] or 'none detected'}",
+                flush=True,
+            )
+
+    registry = pd.DataFrame([result["registry"] for result in results])
+    registry["_order"] = registry["dataset"].map(
+        {dataset: index for index, dataset in enumerate(DATASET_ORDER)}
     )
-    class_counts_path = results_dir / "class_distribution.csv"
-    class_counts.to_csv(class_counts_path, index=False)
+    registry = registry.sort_values("_order").drop(columns="_order")
+    registry.to_csv(output_dir / "ssvep_dataset_registry.csv", index=False)
 
-    if "subject" in trial_meta.columns:
-        subject_class_counts = (
-            trial_meta.groupby(["subject", "label", "command"], dropna=False)
-            .size()
-            .reset_index(name="n_trials")
-            .sort_values(["subject", "label"])
-        )
-        subject_class_counts.to_csv(results_dir / "subject_class_distribution.csv", index=False)
+    all_checks = pd.DataFrame([
+        row for result in results for row in result["checks"]
+    ])
+    all_checks.to_csv(output_dir / "all_validation_checks.csv", index=False)
 
-    summary = summarize_dataset(X, trial_meta, sfreq=resample, dataset_name=args.dataset)
-    summary.update({
-        "label_to_id": label_to_id,
-        "id_to_label": id_to_label,
-        "id_to_command": id_to_command,
-        "command_mapping": mapping,
-        "filters_hz": [float(args.low_freq), float(args.high_freq)],
-        "tmin": float(args.tmin),
-        "tmax": float(tmax),
-    })
-
-    with open(results_dir / "dataset_summary.json", "w", encoding="utf-8") as f:
-        json.dump(summary, f, indent=2, ensure_ascii=False)
-
-    with open(results_dir / "dataset_summary.txt", "w", encoding="utf-8") as f:
-        f.write("SSVEP dataset summary\n")
-        f.write("=====================\n\n")
-        for k, v in summary.items():
-            f.write(f"{k}: {v}\n")
-        f.write("\nClass distribution\n")
-        f.write(class_counts.to_string(index=False))
-        f.write("\n")
-
-    if args.save_npz:
-        npz_path = output_dir / "ssvep_dataset_raw_trials.npz"
-        np.savez_compressed(
-            npz_path,
-            X=X.astype(np.float32),
-            y=y_id,
-            labels=y_key.astype(str),
-            commands=trial_meta["command"].astype(str).values,
-            label_to_id_json=json.dumps(label_to_id),
-            id_to_label_json=json.dumps(id_to_label),
-            id_to_command_json=json.dumps(id_to_command),
-            sfreq=np.array(resample, dtype=np.float32),
-            dataset=np.array(args.dataset),
-        )
-    else:
-        npz_path = None
-
-    # Plots.
-    plot_class_distribution(
-        class_counts,
-        results_dir / "class_distribution.png",
-        title=f"{args.dataset}: SSVEP class distribution",
+    family_registry = pd.DataFrame([
+        {
+            "reference_family": spec.reference_family,
+            "canonical_dataset_key": spec.key,
+            "aliases": " | ".join(spec.aliases),
+            "count_as_independent_datasets": 1,
+            "interpretation": (
+                "Aliases are names for the same reference family and must not "
+                "be counted as independent datasets."
+            ),
+        }
+        for spec in DATASET_SPECS.values() if spec.key in args.datasets
+    ])
+    family_registry.to_csv(
+        output_dir / "ssvep_dataset_family_registry.csv", index=False
     )
-    plot_trials_by_subject(trial_meta, results_dir / "trials_by_subject.png")
-    try:
-        plot_psd_by_class(
-            X=X,
-            labels=y_key,
-            sfreq=resample,
-            out_path=results_dir / "mean_psd_by_class.png",
+
+    global_figure_paths = plot_global_structure(
+        registry, output_dir / "figures", args.figure_dpi
+    ) or []
+    critical_failures = all_checks[
+        (all_checks["severity"] == "critical")
+        & (~all_checks["passed"].astype(bool))
+    ] if not all_checks.empty else all_checks
+    manifest = {
+        "schema_version": "1.0",
+        "generated_at_utc": datetime.now(timezone.utc).isoformat(),
+        "purpose": "read_only_ssvep_dataset_inventory_and_provenance",
+        "command": sys.argv, "datasets": args.datasets,
+        "status_by_dataset": {
+            row["dataset"]: row["status"] for row in registry.to_dict(orient="records")
+        },
+        "critical_failure_count": int(len(critical_failures)),
+        "interpretation_contract": {
+            "original_and_local_dataset_characteristics_are_separate": True,
+            "nakanishi_and_12jfpm_are_same_reference_family": True,
+            "wang2016_and_wang2017_benchmark_aliases_are_not_independent": True,
+            "frequency_is_target_not_input_feature": True,
+            "eda_is_not_classification_performance": True,
+            "assistive_command_mapping_is_illustrative": True,
+            "missing_subject_reason_must_have_documentary_evidence": True,
+        },
+        "global_figures": [str(path.resolve()) for path in global_figure_paths],
+        "python": sys.version, "platform": platform.platform(),
+    }
+    write_json(manifest, output_dir / "ssvep_inventory_manifest.json")
+
+    print("\n" + "=" * 88)
+    print("SSVEP INVENTORY COMPLETATO")
+    print("=" * 88)
+    print(registry[[
+        "dataset", "original_subjects", "local_subjects", "local_trials",
+        "local_channels", "local_samples", "local_classes", "status",
+    ]].to_string(index=False))
+    print(f"\nResults: {output_dir}")
+    print(
+        "Interpretation reminder: dataset structure and PSD/EDA do not "
+        "constitute classification results."
+    )
+    if args.strict and not critical_failures.empty:
+        raise RuntimeError(
+            "Controlli strutturali SSVEP falliti:\n"
+            + critical_failures[[
+                "dataset", "check", "expected", "observed", "detail"
+            ]].to_string(index=False)
         )
-    except Exception as exc:
-        print(f"Warning: PSD plot failed: {exc}")
-
-    print("\nLoaded SSVEP data successfully.")
-    print(f"X shape          : {X.shape}  (trials, channels, samples)")
-    print(f"y shape          : {y_id.shape}")
-    print(f"Sampling rate    : {resample} Hz")
-    print(f"Trial duration   : {X.shape[-1] / resample:.3f} s")
-    print("\nClass distribution:")
-    print(class_counts.to_string(index=False))
-
-    if subjects is not None and "subject" in trial_meta.columns:
-        loaded_subjects = sorted(trial_meta["subject"].astype(str).unique().tolist())
-        requested_subjects = sorted([str(s) for s in subjects])
-        missing = sorted(set(requested_subjects) - set(loaded_subjects))
-        if missing:
-            print("\nWarning: requested subjects not present in returned metadata:", missing)
-            print("This can happen if the dataset/MOABB version exposes only a subset of records.")
-
-    print("\nSaved outputs:")
-    print(f"- Metadata CSV       : {trial_meta_path}")
-    if npz_path is not None:
-        print(f"- Raw trials NPZ     : {npz_path}")
-    print(f"- Dataset summary    : {results_dir / 'dataset_summary.txt'}")
-    print(f"- Class distribution : {class_counts_path}")
-    print(f"- Plots directory    : {results_dir}")
-    print("\nNext step will be SSVEP preprocessing + train/test split, then CCA/FBCCA baseline.")
-    return 0
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    main()

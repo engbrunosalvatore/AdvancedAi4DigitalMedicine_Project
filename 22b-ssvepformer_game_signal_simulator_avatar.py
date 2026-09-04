@@ -696,7 +696,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     n_trials, n_channels, n_times = X.shape
 
     # Load checkpoint and model args
-    ckpt = torch.load(checkpoint_path, map_location="cpu")
+    ckpt = torch.load(checkpoint_path, map_location="cpu", weights_only=False)
     model_args = ckpt.get("args", {})
     id_to_label = {int(k): str(v) for k, v in ckpt.get("id_to_label", id_to_label_npz).items()}
     id_to_command = {int(k): str(v) for k, v in ckpt.get("id_to_command", id_to_command_npz).items()}

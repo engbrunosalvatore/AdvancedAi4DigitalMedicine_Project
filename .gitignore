@@ -1,4 +1,3 @@
-@'
 # Python
 __pycache__/
 *.py[cod]
@@ -92,4 +91,3 @@ temp/
 
 # Broken Git backups
 .git_broken_backup*/
-'@ | Set-Content -LiteralPath ".gitignore" -Encoding UTF8

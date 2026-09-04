@@ -1,118 +1,191 @@
+#!/usr/bin/env python3
+
 # ======================================================================
-# 6-FBCSP CLASSIFIER ABLATION FOR BCI COMPETITION IV-2a
+# 6 - FBCSP MOTOR IMAGERY: CROSS-SESSION, SUBJECT-WISE E NESTED LOSO
 # ======================================================================
-# Project:
+# Progetto:
 # EEG-Based Assistive Command Selection in Digital Medicine
 #
-# This script implements an EEG-specific Motor Imagery pipeline:
+# SCOPO
+# -----
+# Questo script implementa una rappresentazione EEG-specifica per il ramo
+# Motor Imagery di BNCI2014_001:
 #
-#   Filter Bank -> CSP -> Mutual Information Feature Selection -> Classifier
+#   epoca 8-30 Hz -> filter bank -> CSP -> mutual information -> classificatore
 #
-# Classifiers compared:
-#   1. LDA
-#   2. Logistic Regression
-#   3. XGBoost
+# I classificatori confrontati sulla STESSA rappresentazione FBCSP sono:
 #
-# Goal:
-# Compare whether the main performance gain comes from the EEG-specific
-# FBCSP representation or from the final classifier.
+# 1. Linear Discriminant Analysis (LDA);
+# 2. Logistic Regression multinomiale;
+# 3. XGBoost.
 #
-# Recommended input:
-#   processed/bciciv2a_csp_ready.npz
+# PROTOCOLLI
+# ----------
+# 1. cross-session:
+#    train finale su 0train e test held-out su 1test; gli stessi nove
+#    soggetti compaiono in entrambe le sessioni. Il tuning interno usa fold
+#    raggruppati per soggetto e non accede mai a 1test.
 #
-# Recommended usage:
-#   python 6-baseline_fbcsp.py --data_path processed/bciciv2a_csp_ready.npz --mode both --classifiers all
+# 2. subjectwise-cross-session:
+#    un modello separato per soggetto; train sulla sua 0train e test sulla
+#    sua 1test. Il tuning interno usa i run della sola sessione 0train come
+#    gruppi. Questo protocollo misura adattamento subject-specific.
 #
-# Optional:
-#   python 6-baseline_fbcsp.py --mode pooled --classifiers lda,logistic_regression,xgboost
-#   python 6-baseline_fbcsp.py --mode both --save_models
+# 3. nested LOSO:
+#    nove outer fold, ciascuna con un soggetto completamente escluso. Le otto
+#    inner fold prodotte dal codice 4b selezionano gli iperparametri usando
+#    soltanto gli otto soggetti dell'outer train.
 #
-# Notes:
-# - The input file should NOT be sample-wise standardized.
-# - CSP/Riemannian/FBCSP methods rely on covariance structure.
-# - Model files are not saved unless --save_models is explicitly used.
+# CONTROLLO DEL LEAKAGE
+# --------------------
+# - Il filter bank è una trasformazione fissa applicata trial per trial e può
+#   essere calcolato una sola volta senza mescolare informazioni tra trial.
+# - CSP, mutual-information feature selection e scaler dei classificatori
+#   vengono fitted nuovamente sul training di OGNI inner/outer fold.
+# - Gli outer test non partecipano a preprocessing, feature selection o
+#   scelta degli iperparametri.
+# - La configurazione della rappresentazione (bande, componenti CSP e numero
+#   di feature) è fissata a priori; non viene scelta sul test.
+#
+# OUTPUT PRINCIPALI
+# -----------------
+# Per ogni protocollo e classificatore vengono salvati:
+# - predizioni trial-level tracciabili all'artefatto canonico;
+# - metriche aggregate, per unità e per soggetto;
+# - intervalli bootstrap 95% con soggetto come unità di ricampionamento;
+# - validation score e iperparametri selezionati;
+# - confusion matrix, ROC, reliability, class metrics e grafici subject-level;
+# - frequenze di selezione MI per banda/componente e pattern CSP train-fitted;
+# - manifest con configurazione, versioni, hash, comando e provenance Git.
+#
+# ESECUZIONE COMPLETA
+# -------------------
+# python 6-baseline_fbcsp.py \
+#   --data-path results_new/preprocessing/bnci2014_001/bciciv2a_canonical_epochs_8_30.npz \
+#   --loso-dir results_new/preprocessing/bnci2014_001/loso \
+#   --output-dir results_new/mi/fbcsp_complete_seed42 \
+#   --protocol all \
+#   --classifiers all \
+#   --device cpu \
+#   --strict
+#
+# NOTA SUL DEVICE
+# ---------------
+# Filtering, CSP, mutual information, LDA e Logistic Regression sono CPU.
+# --device cuda riguarda soltanto XGBoost. Con 12 feature il vantaggio GPU è
+# limitato: una CPU multi-core è normalmente la scelta più efficiente.
 # ======================================================================
 
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
-import re
+import os
+import platform
+import shutil
+import subprocess
+import sys
+import time
 import warnings
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
+from datetime import datetime, timezone
 from functools import partial
+from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any
 
 import joblib
+import matplotlib
+
+# Backend non interattivo per i nodi del cluster.
+matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
-from scipy.signal import butter, sosfiltfilt
-
+from mne import set_log_level
 from mne.decoding import CSP
-
-from sklearn.base import BaseEstimator, TransformerMixin
+from scipy.signal import butter, sosfiltfilt
+from sklearn.base import clone
 from sklearn.discriminant_analysis import LinearDiscriminantAnalysis
+from sklearn.exceptions import ConvergenceWarning
 from sklearn.feature_selection import SelectKBest, mutual_info_classif
 from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import (
     accuracy_score,
-    auc,
     balanced_accuracy_score,
-    classification_report,
     cohen_kappa_score,
     confusion_matrix,
-    ConfusionMatrixDisplay,
     f1_score,
+    log_loss,
+    precision_recall_fscore_support,
     roc_auc_score,
     roc_curve,
 )
+from sklearn.model_selection import StratifiedGroupKFold
 from sklearn.pipeline import Pipeline
-from sklearn.preprocessing import label_binarize
-
-
-# ----------------------------------------------------------------------
-# OPTIONAL XGBOOST IMPORT
-# ----------------------------------------------------------------------
+from sklearn.preprocessing import StandardScaler, label_binarize
 
 try:
+    import xgboost as xgb
     from xgboost import XGBClassifier
+
     XGBOOST_AVAILABLE = True
 except ImportError:
+    xgb = None
+    XGBClassifier = None
     XGBOOST_AVAILABLE = False
 
 
 # ----------------------------------------------------------------------
-# PROJECT CONFIGURATION
+# COSTANTI DI PROGETTO
 # ----------------------------------------------------------------------
 
-DEFAULT_CLASS_NAMES = np.array(["left_hand", "right_hand", "feet", "tongue"])
-DEFAULT_COMMAND_NAMES = np.array(["LEFT", "RIGHT", "STOP", "CONFIRM"])
+EXPECTED_SHAPE = (5184, 22, 1001)
+EXPECTED_SUBJECTS = list(range(1, 10))
+EXPECTED_SESSIONS = ["0train", "1test"]
+EXPECTED_CLASSES = [0, 1, 2, 3]
+CHANCE_LEVEL = 0.25
+SELECTION_METRIC = "macro_f1"
 
-LABEL_TO_COMMAND = {
-    "left_hand": "LEFT",
-    "right_hand": "RIGHT",
-    "feet": "STOP",
-    "tongue": "CONFIRM",
-}
+DEFAULT_DATA_PATH = (
+    Path("results_new")
+    / "preprocessing"
+    / "bnci2014_001"
+    / "bciciv2a_canonical_epochs_8_30.npz"
+)
+DEFAULT_LOSO_DIR = (
+    Path("results_new") / "preprocessing" / "bnci2014_001" / "loso"
+)
+DEFAULT_OUTPUT_DIR = Path("results_new") / "mi" / "fbcsp"
+
+CLASSIFIER_CHOICES = ["lda", "logistic_regression", "xgboost"]
+PROTOCOL_CHOICES = [
+    "cross-session",
+    "subjectwise-cross-session",
+    "loso",
+    "both",
+    "all",
+]
+METRIC_COLUMNS = [
+    "accuracy",
+    "balanced_accuracy",
+    "macro_f1",
+    "weighted_f1",
+    "kappa",
+    "macro_ovr_roc_auc",
+    "log_loss",
+    "multiclass_brier",
+    "ece",
+]
 
 
-@dataclass
+@dataclass(frozen=True)
 class FBCSPConfig:
-    """
-    Configuration for the FBCSP feature extractor.
+    """Configurazione fissata a priori della rappresentazione FBCSP."""
 
-    The bands are selected inside the 8-30 Hz mu/beta range, which is
-    physiologically relevant for Motor Imagery ERD/ERS patterns.
-    """
-
-    sfreq: float = 250.0
-    n_csp_components: int = 4
-    k_features: int = 12
-    filter_order: int = 4
-    random_state: int = 42
-    bands: Tuple[Tuple[float, float], ...] = (
+    sfreq_hz: float = 250.0
+    bands: tuple[tuple[float, float], ...] = (
         (8.0, 12.0),
         (12.0, 16.0),
         (16.0, 20.0),
@@ -120,1481 +193,1770 @@ class FBCSPConfig:
         (24.0, 28.0),
         (28.0, 30.0),
     )
-
-
-CLASSIFIER_DISPLAY_NAMES = {
-    "lda": "FBCSP + LDA",
-    "logistic_regression": "FBCSP + Logistic Regression",
-    "xgboost": "FBCSP + XGBoost",
-}
+    n_csp_components: int = 4
+    k_features: int = 12
+    filter_order: int = 4
+    csp_reg: str | None = None
+    seed: int = 42
 
 
 # ----------------------------------------------------------------------
-# GENERAL UTILITIES
+# ARGOMENTI
 # ----------------------------------------------------------------------
 
-def ensure_dir(path: Path) -> None:
+def parse_args() -> argparse.Namespace:
+    """Legge e normalizza la configurazione sperimentale."""
+
+    parser = argparse.ArgumentParser(
+        description=(
+            "FBCSP leakage-safe per MI: cross-session, subject-wise "
+            "cross-session e nested LOSO."
+        )
+    )
+    parser.add_argument(
+        "--data-path", "--data_path",
+        dest="data_path",
+        type=Path,
+        default=DEFAULT_DATA_PATH,
+        help=f"Artefatto canonico del codice 4 (default: {DEFAULT_DATA_PATH}).",
+    )
+    parser.add_argument(
+        "--loso-dir", "--loso_dir",
+        dest="loso_dir",
+        type=Path,
+        default=DEFAULT_LOSO_DIR,
+        help=f"Split nested LOSO del codice 4b (default: {DEFAULT_LOSO_DIR}).",
+    )
+    parser.add_argument(
+        "--output-dir", "--output_dir",
+        dest="output_dir",
+        type=Path,
+        default=DEFAULT_OUTPUT_DIR,
+        help=f"Directory dei risultati (default: {DEFAULT_OUTPUT_DIR}).",
+    )
+    parser.add_argument(
+        "--protocol",
+        choices=PROTOCOL_CHOICES,
+        default="cross-session",
+        help=(
+            "cross-session, subjectwise-cross-session, loso, both "
+            "(cross-session+loso) oppure all."
+        ),
+    )
+    parser.add_argument(
+        "--classifiers",
+        nargs="+",
+        default=["all"],
+        help="all oppure uno o più tra lda logistic_regression xgboost.",
+    )
+    parser.add_argument(
+        "--device",
+        choices=["cpu", "cuda"],
+        default="cpu",
+        help="Device del solo XGBoost; FBCSP, LDA e LR restano su CPU.",
+    )
+    parser.add_argument(
+        "--n-csp-components", "--n_csp_components",
+        dest="n_csp_components",
+        type=int,
+        default=4,
+        help="Componenti CSP per banda, fissate prima dell'esperimento.",
+    )
+    parser.add_argument(
+        "--k-features", "--k_features",
+        dest="k_features",
+        type=int,
+        default=12,
+        help="Feature FBCSP selezionate via MI dentro ogni training fold.",
+    )
+    parser.add_argument(
+        "--filter-order", "--filter_order",
+        dest="filter_order",
+        type=int,
+        default=4,
+        help="Ordine dei filtri Butterworth SOS.",
+    )
+    parser.add_argument(
+        "--cross-session-cv-splits",
+        type=int,
+        default=3,
+        help="Fold interni subject-grouped nel pooled cross-session.",
+    )
+    parser.add_argument(
+        "--bootstrap-iterations",
+        type=int,
+        default=2000,
+        help="Iterazioni bootstrap subject-level.",
+    )
+    parser.add_argument(
+        "--calibration-bins",
+        type=int,
+        default=10,
+        help="Bin del reliability diagram top-label.",
+    )
+    parser.add_argument(
+        "--n-jobs",
+        type=int,
+        default=8,
+        help="Thread CPU per i classificatori che li supportano.",
+    )
+    parser.add_argument("--seed", "--random_state", type=int, default=42)
+    parser.add_argument("--figure-dpi", type=int, default=300)
+    parser.add_argument("--save-models", "--save_models", action="store_true")
+    parser.add_argument(
+        "--strict",
+        action="store_true",
+        help="Interrompe l'esecuzione quando un controllo metodologico fallisce.",
+    )
+    parser.add_argument(
+        "--overwrite",
+        action="store_true",
+        help="Sostituisce soltanto le directory dei protocolli richiesti.",
+    )
+    args = parser.parse_args()
+    args.classifiers = normalize_classifiers(args.classifiers)
+    if args.n_csp_components < 1:
+        parser.error("--n-csp-components deve essere >= 1.")
+    if args.k_features < 1:
+        parser.error("--k-features deve essere >= 1.")
+    if args.cross_session_cv_splits < 2:
+        parser.error("--cross-session-cv-splits deve essere >= 2.")
+    if args.bootstrap_iterations < 100:
+        parser.error("--bootstrap-iterations deve essere >= 100.")
+    return args
+
+
+def normalize_classifiers(values: list[str]) -> list[str]:
+    """Accetta sia argomenti separati sia la sintassi storica con virgole."""
+
+    tokens = [
+        token.strip().lower()
+        for value in values
+        for token in value.split(",")
+        if token.strip()
+    ]
+    if "all" in tokens:
+        tokens = CLASSIFIER_CHOICES.copy()
+    unknown = sorted(set(tokens).difference(CLASSIFIER_CHOICES))
+    if unknown:
+        raise ValueError(f"Classificatori non validi: {unknown}.")
+    if not tokens:
+        raise ValueError("Selezionare almeno un classificatore.")
+    return list(dict.fromkeys(tokens))
+
+
+def requested_protocols(value: str) -> list[str]:
+    """Converte il valore CLI nei nomi canonici delle directory."""
+
+    if value == "all":
+        return ["cross_session", "subjectwise_cross_session", "loso"]
+    if value == "both":
+        return ["cross_session", "loso"]
+    return [value.replace("-", "_")]
+
+
+# ----------------------------------------------------------------------
+# UTILITÀ E PROVENANCE
+# ----------------------------------------------------------------------
+
+def print_header(title: str) -> None:
+    print("\n" + "=" * 78)
+    print(title)
+    print("=" * 78)
+
+
+def json_ready(value: Any) -> Any:
+    if isinstance(value, dict):
+        return {str(key): json_ready(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [json_ready(item) for item in value]
+    if isinstance(value, Path):
+        return str(value)
+    if isinstance(value, np.ndarray):
+        return value.tolist()
+    if isinstance(value, np.generic):
+        return value.item()
+    if isinstance(value, float) and not np.isfinite(value):
+        return None
+    return value
+
+
+def write_json(payload: Any, path: Path) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        json.dumps(json_ready(payload), indent=2, sort_keys=True),
+        encoding="utf-8",
+    )
+
+
+def sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for block in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def package_version(name: str) -> str | None:
+    try:
+        return version(name)
+    except PackageNotFoundError:
+        return None
+
+
+def git_provenance(directory: Path) -> dict[str, Any]:
+    def run(*command: str) -> str | None:
+        try:
+            return subprocess.check_output(
+                command,
+                cwd=directory,
+                text=True,
+                stderr=subprocess.DEVNULL,
+            ).strip()
+        except (OSError, subprocess.CalledProcessError):
+            return None
+
+    status = run("git", "status", "--porcelain")
+    return {
+        "commit": run("git", "rev-parse", "HEAD"),
+        "branch": run("git", "rev-parse", "--abbrev-ref", "HEAD"),
+        "dirty": bool(status) if status is not None else None,
+    }
+
+
+def save_figure_pair(
+    figure: plt.Figure,
+    directory: Path,
+    stem: str,
+    dpi: int,
+) -> list[Path]:
+    directory.mkdir(parents=True, exist_ok=True)
+    png = directory / f"{stem}.png"
+    pdf = directory / f"{stem}.pdf"
+    figure.savefig(png, dpi=dpi, bbox_inches="tight")
+    figure.savefig(pdf, bbox_inches="tight")
+    plt.close(figure)
+    return [png, pdf]
+
+
+def preflight_directory(path: Path, overwrite: bool) -> None:
+    """Previene la mescolanza silenziosa tra run differenti."""
+
+    if path.exists() and any(path.iterdir()):
+        if not overwrite:
+            raise FileExistsError(
+                f"La directory non è vuota: {path}. Usare un nuovo output "
+                "oppure --overwrite."
+            )
+        shutil.rmtree(path)
     path.mkdir(parents=True, exist_ok=True)
 
 
-def sanitize_filename(value: Any) -> str:
-    text = str(value)
-    text = re.sub(r"[^a-zA-Z0-9_.-]+", "_", text)
-    return text.strip("_") or "unknown"
+# ----------------------------------------------------------------------
+# INPUT CANONICO E CONTROLLI
+# ----------------------------------------------------------------------
+
+def decode_strings(array: np.ndarray) -> list[str]:
+    return [
+        item.decode("utf-8") if isinstance(item, bytes) else str(item)
+        for item in np.ravel(array)
+    ]
 
 
-def to_jsonable(obj: Any) -> Any:
-    if isinstance(obj, np.ndarray):
-        return obj.tolist()
-    if isinstance(obj, np.generic):
-        return obj.item()
-    if isinstance(obj, Path):
-        return str(obj)
-    if isinstance(obj, dict):
-        return {str(k): to_jsonable(v) for k, v in obj.items()}
-    if isinstance(obj, list):
-        return [to_jsonable(v) for v in obj]
-    if isinstance(obj, tuple):
-        return [to_jsonable(v) for v in obj]
-    return obj
+def load_canonical_dataset(path: Path) -> dict[str, Any]:
+    """Carica il singolo artefatto non standardizzato prodotto dal codice 4."""
 
-
-def save_json(obj: Dict[str, Any], path: Path) -> None:
-    with path.open("w", encoding="utf-8") as f:
-        json.dump(to_jsonable(obj), f, indent=4)
-
-
-def decode_string_array(arr: np.ndarray) -> List[str]:
-    arr = np.ravel(arr)
-    out: List[str] = []
-
-    for item in arr:
-        if isinstance(item, bytes):
-            out.append(item.decode("utf-8"))
-        else:
-            out.append(str(item))
-
-    return out
-
-
-def load_npz_dataset(data_path: Path) -> Dict[str, Any]:
-    """
-    Load the .npz file generated by 4-split_and_preprocess.py.
-    """
-
-    if not data_path.exists():
+    if not path.is_file():
         raise FileNotFoundError(
-            f"File not found: {data_path}. "
-            "Run 4-split_and_preprocess.py first."
+            f"Artefatto canonico non trovato: {path}. Eseguire prima il codice 4."
         )
+    required = [
+        "X", "y", "subject_ids", "session_ids", "run_ids",
+        "source_row_index", "cross_session_train_indices",
+        "cross_session_test_indices", "class_names", "command_names",
+        "channel_names", "sfreq_hz", "is_standardized",
+    ]
+    with np.load(path, allow_pickle=False) as loaded:
+        missing = [key for key in required if key not in loaded.files]
+        if missing:
+            raise KeyError(f"Chiavi mancanti nell'artefatto canonico: {missing}.")
+        return {
+            "X": np.asarray(loaded["X"], dtype=np.float32),
+            "y": np.asarray(loaded["y"], dtype=np.int64).ravel(),
+            "subject_ids": np.asarray(
+                loaded["subject_ids"], dtype=np.int64
+            ).ravel(),
+            "session_ids": np.asarray(loaded["session_ids"]).astype(str).ravel(),
+            "run_ids": np.asarray(loaded["run_ids"]).astype(str).ravel(),
+            "source_row_index": np.asarray(
+                loaded["source_row_index"], dtype=np.int64
+            ).ravel(),
+            "cross_session_train_indices": np.asarray(
+                loaded["cross_session_train_indices"], dtype=np.int64
+            ).ravel(),
+            "cross_session_test_indices": np.asarray(
+                loaded["cross_session_test_indices"], dtype=np.int64
+            ).ravel(),
+            "class_names": decode_strings(loaded["class_names"]),
+            "command_names": decode_strings(loaded["command_names"]),
+            "channel_names": decode_strings(loaded["channel_names"]),
+            "sfreq_hz": float(np.ravel(loaded["sfreq_hz"])[0]),
+            "is_standardized": bool(np.ravel(loaded["is_standardized"])[0]),
+        }
 
-    data = np.load(data_path, allow_pickle=True)
 
-    required = ["X_train", "y_train", "X_test", "y_test"]
-    missing = [key for key in required if key not in data.files]
+def validate_canonical_dataset(
+    data: dict[str, Any], strict: bool
+) -> pd.DataFrame:
+    """Verifica struttura, metadati e partizione cross-session."""
 
-    if missing:
-        raise KeyError(
-            f"Missing required keys in {data_path}: {missing}. "
-            f"Available keys: {data.files}"
-        )
+    X = data["X"]
+    y = data["y"]
+    subjects = data["subject_ids"]
+    sessions = data["session_ids"]
+    train = data["cross_session_train_indices"]
+    test = data["cross_session_test_indices"]
+    checks: list[dict[str, Any]] = []
 
-    return {key: data[key] for key in data.files}
+    def add(name: str, expected: Any, observed: Any, passed: bool) -> None:
+        checks.append({
+            "check": name,
+            "expected": json.dumps(json_ready(expected), sort_keys=True),
+            "observed": json.dumps(json_ready(observed), sort_keys=True),
+            "passed": bool(passed),
+        })
 
-
-def get_class_and_command_names(data: Dict[str, Any]) -> Tuple[List[str], List[str]]:
-    """
-    Recover class_names and command_names from the .npz file.
-    """
-
-    if "class_names" in data and len(np.ravel(data["class_names"])) > 0:
-        class_names = decode_string_array(data["class_names"])
-    else:
-        class_names = [str(x) for x in DEFAULT_CLASS_NAMES]
-
-    if "command_names" in data and len(np.ravel(data["command_names"])) > 0:
-        command_names = decode_string_array(data["command_names"])
-    else:
-        command_names = [LABEL_TO_COMMAND.get(label, label) for label in class_names]
-
-    return class_names, command_names
-
-
-def validate_data(
-    X_train: np.ndarray,
-    y_train: np.ndarray,
-    X_test: np.ndarray,
-    y_test: np.ndarray,
-) -> None:
-    """
-    Basic consistency checks.
-    """
-
-    if X_train.ndim != 3 or X_test.ndim != 3:
+    add("shape", EXPECTED_SHAPE, X.shape, tuple(X.shape) == EXPECTED_SHAPE)
+    add("finite", True, bool(np.isfinite(X).all()), bool(np.isfinite(X).all()))
+    add("classes", EXPECTED_CLASSES, sorted(np.unique(y).tolist()),
+        sorted(np.unique(y).tolist()) == EXPECTED_CLASSES)
+    add("subjects", EXPECTED_SUBJECTS, sorted(np.unique(subjects).tolist()),
+        sorted(np.unique(subjects).tolist()) == EXPECTED_SUBJECTS)
+    add("sessions", EXPECTED_SESSIONS, sorted(np.unique(sessions).tolist()),
+        sorted(np.unique(sessions).tolist()) == EXPECTED_SESSIONS)
+    add("input_not_standardized", False, data["is_standardized"],
+        not data["is_standardized"])
+    add("cross_session_sizes", [2592, 2592], [len(train), len(test)],
+        len(train) == 2592 and len(test) == 2592)
+    add("cross_session_no_overlap", 0, len(np.intersect1d(train, test)),
+        len(np.intersect1d(train, test)) == 0)
+    add("cross_session_train_assignment", ["0train"],
+        sorted(np.unique(sessions[train]).tolist()),
+        sorted(np.unique(sessions[train]).tolist()) == ["0train"])
+    add("cross_session_test_assignment", ["1test"],
+        sorted(np.unique(sessions[test]).tolist()),
+        sorted(np.unique(sessions[test]).tolist()) == ["1test"])
+    same_subjects = np.array_equal(
+        np.unique(subjects[train]), np.unique(subjects[test])
+    )
+    add("cross_session_same_subjects_documented", True, same_subjects,
+        same_subjects)
+    table = pd.DataFrame(checks)
+    failed = table.loc[~table["passed"]]
+    if strict and not failed.empty:
         raise ValueError(
-            "Expected X_train and X_test with shape "
-            "(n_trials, n_channels, n_samples). "
-            f"Got {X_train.shape} and {X_test.shape}."
+            "Validazione input fallita:\n"
+            + failed[["check", "expected", "observed"]].to_string(index=False)
         )
-
-    if X_train.shape[1:] != X_test.shape[1:]:
-        raise ValueError(
-            f"Train/test trial shapes differ: "
-            f"{X_train.shape[1:]} vs {X_test.shape[1:]}"
-        )
-
-    if X_train.shape[0] != len(y_train):
-        raise ValueError("X_train and y_train have inconsistent lengths.")
-
-    if X_test.shape[0] != len(y_test):
-        raise ValueError("X_test and y_test have inconsistent lengths.")
-
-    if len(np.unique(y_train)) < 2:
-        raise ValueError("Training labels contain fewer than 2 classes.")
-
-
-def parse_classifier_list(value: str) -> List[str]:
-    """
-    Parse classifier argument.
-
-    Accepted:
-        all
-        lda
-        logistic_regression
-        xgboost
-        lda,logistic_regression,xgboost
-    """
-
-    valid = ["lda", "logistic_regression", "xgboost"]
-
-    value = value.strip().lower()
-
-    if value == "all":
-        selected = valid
-    else:
-        selected = [x.strip().lower() for x in value.split(",") if x.strip()]
-
-    unknown = [x for x in selected if x not in valid]
-    if unknown:
-        raise ValueError(
-            f"Unknown classifiers: {unknown}. "
-            f"Valid classifiers are: {valid} or 'all'."
-        )
-
-    if "xgboost" in selected and not XGBOOST_AVAILABLE:
-        warnings.warn(
-            "XGBoost was requested but is not installed. "
-            "Install it with `pip install xgboost` or remove it from --classifiers. "
-            "Skipping XGBoost.",
-            RuntimeWarning,
-        )
-        selected = [x for x in selected if x != "xgboost"]
-
-    if not selected:
-        raise ValueError("No valid classifier selected.")
-
-    return selected
+    return table
 
 
 # ----------------------------------------------------------------------
-# FBCSP TRANSFORMER
+# UNITÀ DI VALUTAZIONE E SPLIT INTERNI
 # ----------------------------------------------------------------------
 
-class FilterBankCSP(BaseEstimator, TransformerMixin):
-    """
-    Extract FBCSP features.
+def grouped_inner_splits(
+    indices: np.ndarray,
+    y: np.ndarray,
+    groups: np.ndarray,
+    n_splits: int,
+    seed: int,
+) -> list[tuple[np.ndarray, np.ndarray]]:
+    """Crea split stratificati group-disjoint con indici globali."""
 
-    For each frequency sub-band:
-    1. band-pass filter the EEG trials;
-    2. fit CSP on the training set;
-    3. transform trials into CSP log-power features;
-    4. concatenate features across all sub-bands.
-
-    Input:
-        X shape = (n_trials, n_channels, n_samples)
-
-    Output:
-        features shape = (n_trials, n_bands * n_csp_components)
-    """
-
-    def __init__(
-        self,
-        sfreq: float = 250.0,
-        bands: Tuple[Tuple[float, float], ...] = ((8.0, 12.0), (12.0, 16.0)),
-        n_csp_components: int = 4,
-        filter_order: int = 4,
-        csp_reg: Optional[str] = None,
+    splitter = StratifiedGroupKFold(
+        n_splits=n_splits,
+        shuffle=True,
+        random_state=seed,
+    )
+    rows: list[tuple[np.ndarray, np.ndarray]] = []
+    for train_local, validation_local in splitter.split(
+        np.zeros(len(indices)), y[indices], groups[indices]
     ):
-        self.sfreq = sfreq
-        self.bands = bands
-        self.n_csp_components = n_csp_components
-        self.filter_order = filter_order
-        self.csp_reg = csp_reg
+        rows.append((indices[train_local], indices[validation_local]))
+    return rows
 
-    def _bandpass(self, X: np.ndarray, low: float, high: float) -> np.ndarray:
-        nyquist = self.sfreq / 2.0
 
-        if low <= 0 or high >= nyquist or low >= high:
+def cross_session_units(
+    data: dict[str, Any], n_splits: int, seed: int
+) -> list[dict[str, Any]]:
+    train = data["cross_session_train_indices"]
+    test = data["cross_session_test_indices"]
+    inner = grouped_inner_splits(
+        train, data["y"], data["subject_ids"], n_splits, seed
+    )
+    return [{
+        "unit_id": "cross_session",
+        "outer_fold": 1,
+        "held_out_subject": None,
+        "train_indices": train,
+        "test_indices": test,
+        "inner_splits": inner,
+        "inner_grouping": "subject",
+    }]
+
+
+def subjectwise_cross_session_units(
+    data: dict[str, Any], seed: int, strict: bool
+) -> list[dict[str, Any]]:
+    """Crea nove modelli subject-specific con CV interna raggruppata per run."""
+
+    y = data["y"]
+    subjects = data["subject_ids"]
+    sessions = data["session_ids"]
+    run_ids = data["run_ids"]
+    units: list[dict[str, Any]] = []
+    for fold, subject in enumerate(np.unique(subjects), start=1):
+        train = np.flatnonzero((subjects == subject) & (sessions == "0train"))
+        test = np.flatnonzero((subjects == subject) & (sessions == "1test"))
+        unique_runs = np.unique(run_ids[train])
+        if strict and (len(train) != 288 or len(test) != 288):
             raise ValueError(
-                f"Invalid band ({low}, {high}) for sfreq={self.sfreq}. "
-                f"Nyquist frequency is {nyquist}."
+                f"Soggetto {subject}: attesi 288 train e 288 test, "
+                f"trovati {len(train)} e {len(test)}."
             )
+        if len(unique_runs) < 2:
+            raise ValueError(
+                f"Soggetto {subject}: servono almeno due run per il tuning."
+            )
+        inner = grouped_inner_splits(
+            train, y, run_ids, len(unique_runs), seed + int(subject)
+        )
+        units.append({
+            "unit_id": f"subject_{int(subject)}",
+            "outer_fold": fold,
+            "held_out_subject": int(subject),
+            "train_indices": train,
+            "test_indices": test,
+            "inner_splits": inner,
+            "inner_grouping": "run_within_subject_0train",
+        })
+    return units
 
+
+def loso_units(
+    data: dict[str, Any], loso_dir: Path, strict: bool
+) -> list[dict[str, Any]]:
+    """Legge e verifica i nove outer/inner split prodotti dal codice 4b."""
+
+    summary_path = loso_dir / "outer_folds.csv"
+    if not summary_path.is_file():
+        raise FileNotFoundError(
+            f"Split LOSO non trovati in {loso_dir}. Eseguire prima il codice 4b."
+        )
+    summary = pd.read_csv(summary_path)
+    units: list[dict[str, Any]] = []
+    for row in summary.itertuples(index=False):
+        fold = int(row.outer_fold)
+        held = int(row.held_out_subject)
+        fold_dir = loso_dir / f"fold_{fold:02d}_subject_{held}"
+        outer_path = fold_dir / "outer_split_indices.npz"
+        inner_path = fold_dir / "inner_split_indices.npz"
+        with np.load(outer_path, allow_pickle=False) as outer:
+            train = np.asarray(outer["train_indices"], dtype=np.int64)
+            test = np.asarray(outer["test_indices"], dtype=np.int64)
+        with np.load(inner_path, allow_pickle=False) as inner:
+            inner_train = np.asarray(
+                inner["inner_train_indices"], dtype=np.int64
+            )
+            inner_validation = np.asarray(
+                inner["inner_validation_indices"], dtype=np.int64
+            )
+        inner_splits = [
+            (inner_train[index], inner_validation[index])
+            for index in range(len(inner_train))
+        ]
+        observed_test_subjects = np.unique(data["subject_ids"][test]).tolist()
+        passed = (
+            len(train) == 4608
+            and len(test) == 576
+            and len(inner_splits) == 8
+            and observed_test_subjects == [held]
+            and len(np.intersect1d(train, test)) == 0
+        )
+        if strict and not passed:
+            raise ValueError(f"Fold LOSO {fold} non coerente con il codice 4b.")
+        units.append({
+            "unit_id": f"subject_{held}",
+            "outer_fold": fold,
+            "held_out_subject": held,
+            "train_indices": train,
+            "test_indices": test,
+            "inner_splits": inner_splits,
+            "inner_grouping": "subject_within_outer_train",
+        })
+    if strict and len(units) != 9:
+        raise ValueError(f"Attese 9 outer fold LOSO, trovate {len(units)}.")
+    return units
+
+
+def validate_unit(
+    unit: dict[str, Any], data: dict[str, Any], strict: bool
+) -> None:
+    """Controlla disgiunzione outer e assenza dell'outer test negli inner fold."""
+
+    train = unit["train_indices"]
+    test = unit["test_indices"]
+    failures: list[str] = []
+    if len(np.intersect1d(train, test)):
+        failures.append("outer_train_test_overlap")
+    train_set = set(train.tolist())
+    test_set = set(test.tolist())
+    for fold, (inner_train, inner_validation) in enumerate(
+        unit["inner_splits"], start=1
+    ):
+        if set(inner_train.tolist()).intersection(inner_validation.tolist()):
+            failures.append(f"inner_{fold}_train_validation_overlap")
+        if not set(inner_train.tolist()).issubset(train_set):
+            failures.append(f"inner_{fold}_train_outside_outer_train")
+        if not set(inner_validation.tolist()).issubset(train_set):
+            failures.append(f"inner_{fold}_validation_outside_outer_train")
+        if test_set.intersection(inner_train.tolist()) or test_set.intersection(
+            inner_validation.tolist()
+        ):
+            failures.append(f"inner_{fold}_contains_outer_test")
+    if strict and failures:
+        raise ValueError(f"{unit['unit_id']}: controlli split falliti: {failures}")
+
+
+# ----------------------------------------------------------------------
+# FILTER BANK E RAPPRESENTAZIONE FBCSP
+# ----------------------------------------------------------------------
+
+def precompute_filter_bank(
+    X: np.ndarray, config: FBCSPConfig
+) -> list[np.ndarray]:
+    """
+    Filtra ogni trial indipendentemente e conserva le sei bande in float32.
+
+    I coefficienti sono fissi e non dipendono dai dati; il calcolo globale
+    evita di ripetere lo stesso filtro centinaia di volte senza introdurre
+    contaminazione tra trial.
+    """
+
+    filtered: list[np.ndarray] = []
+    nyquist = config.sfreq_hz / 2.0
+    for band_index, (low, high) in enumerate(config.bands, start=1):
+        if not 0 < low < high < nyquist:
+            raise ValueError(f"Banda non valida: {(low, high)}.")
+        print(
+            f"  Filter bank {band_index}/{len(config.bands)}: "
+            f"{low:g}-{high:g} Hz"
+        )
         sos = butter(
-            N=self.filter_order,
-            Wn=[low / nyquist, high / nyquist],
+            config.filter_order,
+            [low / nyquist, high / nyquist],
             btype="bandpass",
             output="sos",
         )
+        band = sosfiltfilt(sos, X, axis=-1).astype(np.float32, copy=False)
+        if not np.isfinite(band).all():
+            raise FloatingPointError(f"Valori non finiti nella banda {low}-{high}.")
+        filtered.append(band)
+    return filtered
 
-        return sosfiltfilt(sos, X, axis=-1)
 
-    def fit(self, X: np.ndarray, y: np.ndarray):
-        self.csps_: List[CSP] = []
-        self.feature_names_: List[str] = []
+@dataclass
+class FittedRepresentation:
+    """Oggetti train-fitted di una singola inner/outer fold."""
 
-        for low, high in self.bands:
-            X_band = self._bandpass(X, low, high)
+    csps: list[CSP]
+    selector: SelectKBest
+    feature_names: list[str]
 
-            csp = CSP(
-                n_components=self.n_csp_components,
-                reg=self.csp_reg,
-                log=True,
-                norm_trace=False,
-                transform_into="average_power",
-            )
 
-            csp.fit(X_band, y)
-            self.csps_.append(csp)
+def fit_representation(
+    filtered: list[np.ndarray],
+    indices: np.ndarray,
+    y: np.ndarray,
+    config: FBCSPConfig,
+) -> tuple[FittedRepresentation, np.ndarray]:
+    """Fit CSP e MI esclusivamente sugli indici di training ricevuti."""
 
-            for comp_idx in range(self.n_csp_components):
-                self.feature_names_.append(
-                    f"band_{low:g}_{high:g}_csp_{comp_idx}"
-                )
+    csps: list[CSP] = []
+    feature_blocks: list[np.ndarray] = []
+    feature_names: list[str] = []
+    for band_data, (low, high) in zip(filtered, config.bands):
+        csp = CSP(
+            n_components=config.n_csp_components,
+            reg=config.csp_reg,
+            log=True,
+            norm_trace=False,
+            transform_into="average_power",
+            cov_est="concat",
+        )
+        block = csp.fit_transform(band_data[indices], y[indices])
+        csps.append(csp)
+        feature_blocks.append(np.asarray(block, dtype=np.float64))
+        feature_names.extend([
+            f"band_{low:g}_{high:g}_csp_{component + 1}"
+            for component in range(config.n_csp_components)
+        ])
+    all_features = np.concatenate(feature_blocks, axis=1)
+    k = min(config.k_features, all_features.shape[1])
+    selector = SelectKBest(
+        score_func=partial(
+            mutual_info_classif,
+            discrete_features=False,
+            random_state=config.seed,
+        ),
+        k=k,
+    )
+    selected = selector.fit_transform(all_features, y[indices])
+    return FittedRepresentation(csps, selector, feature_names), selected
 
-        return self
 
-    def transform(self, X: np.ndarray) -> np.ndarray:
-        if not hasattr(self, "csps_"):
-            raise RuntimeError(
-                "FilterBankCSP must be fitted before calling transform()."
-            )
+def transform_representation(
+    fitted: FittedRepresentation,
+    filtered: list[np.ndarray],
+    indices: np.ndarray,
+) -> np.ndarray:
+    """Applica CSP e selettore già fitted senza rifittare sul test."""
 
-        features_per_band = []
+    blocks = [
+        csp.transform(band_data[indices])
+        for csp, band_data in zip(fitted.csps, filtered)
+    ]
+    return fitted.selector.transform(np.concatenate(blocks, axis=1))
 
-        for csp, (low, high) in zip(self.csps_, self.bands):
-            X_band = self._bandpass(X, low, high)
-            features_per_band.append(csp.transform(X_band))
 
-        return np.concatenate(features_per_band, axis=1)
+def representation_feature_rows(
+    fitted: FittedRepresentation,
+    protocol: str,
+    unit: dict[str, Any],
+    config: FBCSPConfig,
+) -> list[dict[str, Any]]:
+    """Tabella interpretabile di score MI e selezione per outer unit."""
 
-    def get_feature_names_out(self) -> np.ndarray:
-        if not hasattr(self, "feature_names_"):
-            raise RuntimeError(
-                "FilterBankCSP must be fitted before feature names are available."
-            )
+    scores = np.asarray(fitted.selector.scores_, dtype=float)
+    selected = fitted.selector.get_support()
+    rows: list[dict[str, Any]] = []
+    for index, (name, score, chosen) in enumerate(
+        zip(fitted.feature_names, scores, selected)
+    ):
+        band_index = index // config.n_csp_components
+        component = index % config.n_csp_components + 1
+        low, high = config.bands[band_index]
+        rows.append({
+            "protocol": protocol,
+            "unit_id": unit["unit_id"],
+            "outer_fold": unit["outer_fold"],
+            "held_out_subject": unit["held_out_subject"],
+            "feature": name,
+            "band_low_hz": low,
+            "band_high_hz": high,
+            "component": component,
+            "mutual_information_score": score,
+            "selected": bool(chosen),
+        })
+    return rows
 
-        return np.array(self.feature_names_)
+
+def save_csp_patterns(
+    fitted: FittedRepresentation,
+    directory: Path,
+    unit: dict[str, Any],
+    config: FBCSPConfig,
+) -> Path:
+    """Salva filtri e pattern CSP outer-train-fitted, non mappe causali."""
+
+    directory.mkdir(parents=True, exist_ok=True)
+    arrays: dict[str, np.ndarray] = {}
+    for csp, (low, high) in zip(fitted.csps, config.bands):
+        key = f"band_{low:g}_{high:g}".replace(".", "p")
+        arrays[f"{key}_patterns"] = np.asarray(csp.patterns_)
+        arrays[f"{key}_filters"] = np.asarray(csp.filters_)
+    path = directory / f"{unit['unit_id']}_csp_patterns.npz"
+    np.savez_compressed(path, **arrays)
+    return path
 
 
 # ----------------------------------------------------------------------
-# MODEL BUILDING
+# CLASSIFICATORI E SELEZIONE DEGLI IPERPARAMETRI
 # ----------------------------------------------------------------------
+
+def candidate_configurations(classifier: str) -> list[dict[str, Any]]:
+    """Griglie piccole e dichiarate prima dell'accesso agli outer test."""
+
+    if classifier == "lda":
+        return [
+            {"shrinkage": "auto"},
+            {"shrinkage": 0.1},
+            {"shrinkage": 0.5},
+        ]
+    if classifier == "logistic_regression":
+        return [{"C": value} for value in [0.1, 1.0, 10.0]]
+    if classifier == "xgboost":
+        return [
+            {"n_estimators": 200, "max_depth": 2, "learning_rate": 0.05},
+            {"n_estimators": 300, "max_depth": 3, "learning_rate": 0.03},
+            {"n_estimators": 400, "max_depth": 4, "learning_rate": 0.03},
+        ]
+    raise ValueError(f"Classificatore non supportato: {classifier}.")
+
 
 def build_classifier(
-    classifier_name: str,
+    name: str,
+    parameters: dict[str, Any],
     n_classes: int,
-    random_state: int,
+    args: argparse.Namespace,
 ):
-    """
-    Build the final classifier used after FBCSP and feature selection.
-    """
+    """Costruisce il decision model; gli scaler rimangono train-fitted."""
 
-    if classifier_name == "lda":
-        classifier = LinearDiscriminantAnalysis(
-            solver="lsqr",
-            shrinkage="auto",
+    if name == "lda":
+        estimator = LinearDiscriminantAnalysis(
+            solver="lsqr", shrinkage=parameters["shrinkage"]
         )
-
-        params = {
-            "solver": "lsqr",
-            "shrinkage": "auto",
-        }
-
-        return classifier, params
-
-    if classifier_name == "logistic_regression":
-        classifier = LogisticRegression(
+        return Pipeline([
+            ("scaler", StandardScaler()),
+            ("classifier", estimator),
+        ])
+    if name == "logistic_regression":
+        estimator = LogisticRegression(
             penalty="l2",
-            C=1.0,
+            C=float(parameters["C"]),
             solver="lbfgs",
-            max_iter=2000,
-            random_state=random_state,
+            max_iter=3000,
+            random_state=args.seed,
         )
-
-        params = {
-            "penalty": "l2",
-            "C": 1.0,
-            "solver": "lbfgs",
-            "max_iter": 2000,
-            "random_state": random_state,
-        }
-
-        return classifier, params
-
-    if classifier_name == "xgboost":
+        return Pipeline([
+            ("scaler", StandardScaler()),
+            ("classifier", estimator),
+        ])
+    if name == "xgboost":
         if not XGBOOST_AVAILABLE:
-            raise ImportError(
-                "XGBoost is not installed. Install it with `pip install xgboost`."
-            )
-
-        params = {
-            "objective": "multi:softprob",
-            "eval_metric": "mlogloss",
-            "num_class": n_classes,
-            "n_estimators": 300,
-            "max_depth": 3,
-            "learning_rate": 0.03,
-            "subsample": 0.8,
-            "colsample_bytree": 0.8,
-            "reg_lambda": 5.0,
-            "reg_alpha": 0.0,
-            "tree_method": "hist",
-            "random_state": random_state,
-            "n_jobs": -1,
-            "verbosity": 0,
-        }
-
-        classifier = XGBClassifier(**params)
-
-        return classifier, params
-
-    raise ValueError(f"Unknown classifier: {classifier_name}")
+            raise ImportError("XGBoost richiesto ma non installato.")
+        return XGBClassifier(
+            objective="multi:softprob",
+            eval_metric="mlogloss",
+            num_class=n_classes,
+            tree_method="hist",
+            device=args.device,
+            subsample=0.8,
+            colsample_bytree=0.8,
+            reg_lambda=5.0,
+            reg_alpha=0.0,
+            random_state=args.seed,
+            n_jobs=args.n_jobs,
+            verbosity=0,
+            **parameters,
+        )
+    raise ValueError(f"Classificatore non supportato: {name}.")
 
 
-def build_fbcsp_pipeline(
-    config: FBCSPConfig,
-    classifier_name: str,
+def aligned_probabilities(model: Any, X: np.ndarray, n_classes: int) -> np.ndarray:
+    """Allinea predict_proba all'ordine canonico 0..3."""
+
+    raw = np.asarray(model.predict_proba(X), dtype=float)
+    classes = np.asarray(model.classes_, dtype=int)
+    aligned = np.zeros((len(X), n_classes), dtype=float)
+    aligned[:, classes] = raw
+    row_sum = aligned.sum(axis=1, keepdims=True)
+    if np.any(row_sum <= 0) or not np.isfinite(aligned).all():
+        raise FloatingPointError("Probabilità non valide prodotte dal modello.")
+    return aligned / row_sum
+
+
+def xgboost_device(model: Any) -> str | None:
+    """Legge il device dichiarato dal booster senza usare euristiche testuali."""
+
+    if not hasattr(model, "get_booster"):
+        return None
+    try:
+        config = json.loads(model.get_booster().save_config())
+        return str(config["learner"]["generic_param"]["device"])
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+def fit_decision_model(
+    name: str,
+    parameters: dict[str, Any],
+    X_train: np.ndarray,
+    y_train: np.ndarray,
     n_classes: int,
-) -> Tuple[Pipeline, Dict[str, Any]]:
-    """
-    Build the full pipeline:
+    args: argparse.Namespace,
+):
+    """Fit del classificatore e verifica opzionale del backend XGBoost."""
 
-        FBCSP -> SelectKBest(mutual information) -> classifier
-    """
+    model = build_classifier(name, parameters, n_classes, args)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        model.fit(X_train, y_train)
+    convergence = [
+        warning for warning in caught
+        if issubclass(warning.category, ConvergenceWarning)
+    ]
+    if args.strict and convergence:
+        raise RuntimeError(f"{name} non converge: {convergence[0].message}")
+    device = xgboost_device(model) if name == "xgboost" else "cpu"
+    if name == "xgboost" and args.device == "cuda":
+        if device is None or not device.startswith("cuda"):
+            raise RuntimeError(
+                f"XGBoost richiesto su CUDA ma il booster dichiara device={device}."
+            )
+    return model, device
 
-    n_total_features = len(config.bands) * config.n_csp_components
-    k = min(config.k_features, n_total_features)
 
-    fbcsp = FilterBankCSP(
-        sfreq=config.sfreq,
-        bands=config.bands,
-        n_csp_components=config.n_csp_components,
-        filter_order=config.filter_order,
-    )
+def select_candidates(
+    filtered: list[np.ndarray],
+    data: dict[str, Any],
+    unit: dict[str, Any],
+    classifiers: list[str],
+    config: FBCSPConfig,
+    args: argparse.Namespace,
+) -> tuple[dict[str, dict[str, Any]], pd.DataFrame, pd.DataFrame]:
+    """Nested validation: rappresentazione e modelli rifittati a ogni fold."""
 
-    mi_func = partial(
-        mutual_info_classif,
-        discrete_features=False,
-        random_state=config.random_state,
-    )
-
-    selector = SelectKBest(score_func=mi_func, k=k)
-
-    classifier, classifier_params = build_classifier(
-        classifier_name=classifier_name,
-        n_classes=n_classes,
-        random_state=config.random_state,
-    )
-
-    pipeline = Pipeline(
-        steps=[
-            ("fbcsp", fbcsp),
-            ("feature_selection", selector),
-            ("classifier", classifier),
-        ]
-    )
-
-    pipeline_params = {
-        "classifier_name": classifier_name,
-        "classifier_display_name": CLASSIFIER_DISPLAY_NAMES[classifier_name],
-        "classifier_params": classifier_params,
-        "n_total_fbcsp_features": n_total_features,
-        "k_selected_features": k,
+    y = data["y"]
+    n_classes = len(data["class_names"])
+    candidates = {
+        name: candidate_configurations(name) for name in classifiers
     }
+    validation_rows: list[dict[str, Any]] = []
+    for inner_fold, (train, validation) in enumerate(
+        unit["inner_splits"], start=1
+    ):
+        fitted, X_train = fit_representation(filtered, train, y, config)
+        X_validation = transform_representation(fitted, filtered, validation)
+        for name in classifiers:
+            for order, parameters in enumerate(candidates[name], start=1):
+                model, device = fit_decision_model(
+                    name, parameters, X_train, y[train], n_classes, args
+                )
+                prediction = model.predict(X_validation).astype(int)
+                validation_rows.append({
+                    "unit_id": unit["unit_id"],
+                    "outer_fold": unit["outer_fold"],
+                    "held_out_subject": unit["held_out_subject"],
+                    "inner_fold": inner_fold,
+                    "inner_grouping": unit["inner_grouping"],
+                    "classifier": name,
+                    "candidate_id": f"candidate_{order:02d}",
+                    "candidate_order": order,
+                    "candidate_parameters": json.dumps(
+                        parameters, sort_keys=True
+                    ),
+                    "n_train": len(train),
+                    "n_validation": len(validation),
+                    "macro_f1": f1_score(
+                        y[validation], prediction, average="macro"
+                    ),
+                    "accuracy": accuracy_score(y[validation], prediction),
+                    "device": device,
+                })
+        del fitted, X_train, X_validation
 
-    return pipeline, pipeline_params
+    validation_df = pd.DataFrame(validation_rows)
+    validation_df["selected_for_outer_refit"] = False
+    selected: dict[str, dict[str, Any]] = {}
+    selection_rows: list[dict[str, Any]] = []
+    for name in classifiers:
+        subset = validation_df.loc[validation_df["classifier"] == name]
+        summary = (
+            subset.groupby(
+                ["candidate_id", "candidate_order", "candidate_parameters"],
+                as_index=False,
+            )[SELECTION_METRIC]
+            .agg(["mean", "std"])
+            .reset_index()
+            .sort_values(
+                ["mean", "std", "candidate_order"],
+                ascending=[False, True, True],
+            )
+        )
+        best = summary.iloc[0]
+        chosen = json.loads(best["candidate_parameters"])
+        selected[name] = chosen
+        selection_rows.append({
+            "unit_id": unit["unit_id"],
+            "outer_fold": unit["outer_fold"],
+            "held_out_subject": unit["held_out_subject"],
+            "classifier": name,
+            "selection_metric": SELECTION_METRIC,
+            "selected_candidate_id": best["candidate_id"],
+            "selected_parameters": json.dumps(chosen, sort_keys=True),
+            "validation_mean": float(best["mean"]),
+            "validation_std": float(best["std"]),
+            "n_inner_folds": len(unit["inner_splits"]),
+        })
+        mask = (
+            (validation_df["classifier"] == name)
+            & (validation_df["candidate_id"] == best["candidate_id"])
+        )
+        validation_df.loc[mask, "selected_for_outer_refit"] = True
+    return selected, validation_df, pd.DataFrame(selection_rows)
 
 
 # ----------------------------------------------------------------------
-# METRICS AND PLOTS
+# METRICHE
 # ----------------------------------------------------------------------
+
+def expected_calibration_error(
+    y_true: np.ndarray,
+    y_pred: np.ndarray,
+    probability: np.ndarray,
+    n_bins: int,
+) -> tuple[float, pd.DataFrame]:
+    confidence = probability.max(axis=1)
+    correct = (y_true == y_pred).astype(float)
+    edges = np.linspace(0.0, 1.0, n_bins + 1)
+    rows: list[dict[str, Any]] = []
+    ece = 0.0
+    for index in range(n_bins):
+        lower, upper = edges[index], edges[index + 1]
+        mask = (
+            (confidence >= lower) & (confidence <= upper)
+            if index == n_bins - 1
+            else (confidence >= lower) & (confidence < upper)
+        )
+        count = int(mask.sum())
+        mean_confidence = float(confidence[mask].mean()) if count else np.nan
+        empirical_accuracy = float(correct[mask].mean()) if count else np.nan
+        if count:
+            ece += count / len(y_true) * abs(
+                empirical_accuracy - mean_confidence
+            )
+        rows.append({
+            "bin": index + 1,
+            "lower": lower,
+            "upper": upper,
+            "count": count,
+            "mean_confidence": mean_confidence,
+            "empirical_accuracy": empirical_accuracy,
+        })
+    return float(ece), pd.DataFrame(rows)
+
 
 def compute_metrics(
     y_true: np.ndarray,
     y_pred: np.ndarray,
-    y_proba: Optional[np.ndarray],
-    class_names: List[str],
-    command_names: List[str],
-) -> Dict[str, Any]:
-    labels = np.arange(len(class_names))
-    target_names = [
-        f"{label}->{cmd}" for label, cmd in zip(class_names, command_names)
-    ]
-
-    out: Dict[str, Any] = {
-        "accuracy": accuracy_score(y_true, y_pred),
-        "balanced_accuracy": balanced_accuracy_score(y_true, y_pred),
-        "macro_f1": f1_score(y_true, y_pred, average="macro"),
-        "cohen_kappa": cohen_kappa_score(y_true, y_pred),
-        "classification_report": classification_report(
+    probability: np.ndarray,
+    n_classes: int,
+    calibration_bins: int,
+) -> tuple[dict[str, Any], pd.DataFrame]:
+    one_hot = label_binarize(y_true, classes=np.arange(n_classes))
+    ece, bins = expected_calibration_error(
+        y_true, y_pred, probability, calibration_bins
+    )
+    try:
+        auc_value = roc_auc_score(
             y_true,
-            y_pred,
-            labels=labels,
-            target_names=target_names,
-            output_dict=True,
-            zero_division=0,
+            probability,
+            labels=np.arange(n_classes),
+            average="macro",
+            multi_class="ovr",
+        )
+    except ValueError:
+        auc_value = np.nan
+    return {
+        "n_trials": int(len(y_true)),
+        "accuracy": float(accuracy_score(y_true, y_pred)),
+        "balanced_accuracy": float(balanced_accuracy_score(y_true, y_pred)),
+        "macro_f1": float(f1_score(y_true, y_pred, average="macro")),
+        "weighted_f1": float(f1_score(y_true, y_pred, average="weighted")),
+        "kappa": float(cohen_kappa_score(y_true, y_pred)),
+        "macro_ovr_roc_auc": float(auc_value),
+        "log_loss": float(
+            log_loss(y_true, probability, labels=np.arange(n_classes))
         ),
-        "confusion_matrix": confusion_matrix(y_true, y_pred, labels=labels),
-    }
-
-    if y_proba is not None:
-        try:
-            out["roc_auc_ovr_macro"] = roc_auc_score(
-                y_true,
-                y_proba,
-                multi_class="ovr",
-                average="macro",
-            )
-            out["roc_auc_ovr_weighted"] = roc_auc_score(
-                y_true,
-                y_proba,
-                multi_class="ovr",
-                average="weighted",
-            )
-        except ValueError:
-            out["roc_auc_ovr_macro"] = None
-            out["roc_auc_ovr_weighted"] = None
-
-    return out
+        "multiclass_brier": float(
+            np.mean(np.sum((probability - one_hot) ** 2, axis=1))
+        ),
+        "ece": ece,
+    }, bins
 
 
-def save_classification_report_txt(
-    y_true: np.ndarray,
-    y_pred: np.ndarray,
-    class_names: List[str],
-    command_names: List[str],
-    output_path: Path,
-) -> None:
-    labels = np.arange(len(class_names))
-    target_names = [
-        f"{label}->{cmd}" for label, cmd in zip(class_names, command_names)
-    ]
-
-    report = classification_report(
-        y_true,
-        y_pred,
-        labels=labels,
-        target_names=target_names,
-        zero_division=0,
-    )
-
-    output_path.write_text(report, encoding="utf-8")
-
-
-def save_confusion_matrix_outputs(
-    y_true: np.ndarray,
-    y_pred: np.ndarray,
-    command_names: List[str],
-    output_dir: Path,
-    title: str,
-    prefix: str = "",
-) -> None:
-    labels = np.arange(len(command_names))
-    cm = confusion_matrix(y_true, y_pred, labels=labels)
-
-    cm_df = pd.DataFrame(cm, index=command_names, columns=command_names)
-    cm_df.to_csv(output_dir / f"{prefix}confusion_matrix.csv")
-
-    disp = ConfusionMatrixDisplay(
-        confusion_matrix=cm,
-        display_labels=command_names,
-    )
-
-    fig, ax = plt.subplots(figsize=(7, 6))
-    disp.plot(ax=ax, values_format="d", colorbar=True)
-    ax.set_title(title)
-    fig.tight_layout()
-    fig.savefig(output_dir / f"{prefix}confusion_matrix.png", dpi=300)
-    plt.close(fig)
-
-
-def save_roc_curves(
-    y_true: np.ndarray,
-    y_proba: Optional[np.ndarray],
-    class_names: List[str],
-    command_names: List[str],
-    output_dir: Path,
-    title: str,
-    prefix: str = "",
-) -> None:
-    if y_proba is None:
-        return
-
-    labels = np.arange(len(class_names))
-    y_bin = label_binarize(y_true, classes=labels)
-
-    rows = []
-    fig, ax = plt.subplots(figsize=(7, 6))
-
-    for i, (label, command) in enumerate(zip(class_names, command_names)):
-        fpr, tpr, _ = roc_curve(y_bin[:, i], y_proba[:, i])
-        class_auc = auc(fpr, tpr)
-
-        rows.append({
-            "class_index": i,
-            "class_name": label,
-            "command": command,
-            "auc_ovr": class_auc,
-        })
-
-        ax.plot(fpr, tpr, label=f"{command} AUC={class_auc:.3f}")
-
-    ax.plot([0, 1], [0, 1], linestyle="--", label="chance")
-    ax.set_xlabel("False Positive Rate")
-    ax.set_ylabel("True Positive Rate")
-    ax.set_title(title)
-    ax.legend(loc="lower right")
-    fig.tight_layout()
-    fig.savefig(output_dir / f"{prefix}roc_curves_ovr.png", dpi=300)
-    plt.close(fig)
-
-    pd.DataFrame(rows).to_csv(
-        output_dir / f"{prefix}roc_auc_per_class.csv",
-        index=False,
-    )
-
-
-def compute_coverage_vs_accuracy(
-    y_true: np.ndarray,
-    y_pred: np.ndarray,
-    y_proba: Optional[np.ndarray],
+def predictions_frame(
+    data: dict[str, Any],
+    indices: np.ndarray,
+    prediction: np.ndarray,
+    probability: np.ndarray,
+    protocol: str,
+    classifier: str,
+    unit: dict[str, Any],
 ) -> pd.DataFrame:
-    """
-    Preliminary confidence-based coverage analysis.
+    y_true = data["y"][indices]
+    frame = pd.DataFrame({
+        "protocol": protocol,
+        "classifier": classifier,
+        "unit_id": unit["unit_id"],
+        "outer_fold": unit["outer_fold"],
+        "held_out_subject": unit["held_out_subject"],
+        "canonical_trial_index": indices,
+        "source_row_index": data["source_row_index"][indices],
+        "subject": data["subject_ids"][indices],
+        "session": data["session_ids"][indices],
+        "run": data["run_ids"][indices],
+        "y_true": y_true,
+        "y_pred": prediction,
+        "true_label": [data["class_names"][value] for value in y_true],
+        "predicted_label": [data["class_names"][value] for value in prediction],
+        "true_command": [data["command_names"][value] for value in y_true],
+        "predicted_command": [
+            data["command_names"][value] for value in prediction
+        ],
+        "confidence": probability.max(axis=1),
+        "correct": y_true == prediction,
+    })
+    for class_index, class_name in enumerate(data["class_names"]):
+        frame[f"prob_{class_name}"] = probability[:, class_index]
+    return frame
 
-    Confidence = maximum predicted class probability.
-    A prediction is accepted if confidence >= threshold.
-    """
 
-    if y_proba is None:
-        return pd.DataFrame()
-
-    confidence = np.max(y_proba, axis=1)
-    thresholds = np.linspace(0.25, 0.95, 29)
-
-    rows = []
-
-    for threshold in thresholds:
-        accepted = confidence >= threshold
-        coverage = float(np.mean(accepted))
-
-        if np.sum(accepted) > 0:
-            accepted_accuracy = accuracy_score(y_true[accepted], y_pred[accepted])
-        else:
-            accepted_accuracy = np.nan
-
-        rows.append({
-            "threshold": float(threshold),
-            "coverage": coverage,
-            "accepted_accuracy": accepted_accuracy,
-            "n_accepted": int(np.sum(accepted)),
-            "n_total": int(len(y_true)),
-        })
-
+def metrics_by_subject(
+    predictions: pd.DataFrame,
+    n_classes: int,
+    calibration_bins: int,
+) -> pd.DataFrame:
+    rows: list[dict[str, Any]] = []
+    probability_columns = [
+        column for column in predictions.columns if column.startswith("prob_")
+    ]
+    for subject, subset in predictions.groupby("subject", sort=True):
+        metrics, _ = compute_metrics(
+            subset["y_true"].to_numpy(dtype=int),
+            subset["y_pred"].to_numpy(dtype=int),
+            subset[probability_columns].to_numpy(dtype=float),
+            n_classes,
+            calibration_bins,
+        )
+        rows.append({"subject": int(subject), **metrics})
     return pd.DataFrame(rows)
 
 
-def save_coverage_plot(df: pd.DataFrame, output_path: Path, title: str) -> None:
-    if df.empty:
-        return
+def bootstrap_subject_summary(
+    subject_metrics: pd.DataFrame, iterations: int, seed: int
+) -> pd.DataFrame:
+    rng = np.random.default_rng(seed)
+    rows: list[dict[str, Any]] = []
+    for metric in METRIC_COLUMNS:
+        values = subject_metrics[metric].to_numpy(dtype=float)
+        values = values[np.isfinite(values)]
+        if not len(values):
+            continue
+        samples = np.empty(iterations, dtype=float)
+        for index in range(iterations):
+            samples[index] = rng.choice(
+                values, size=len(values), replace=True
+            ).mean()
+        rows.append({
+            "metric": metric,
+            "bootstrap_unit": "subject",
+            "n_subjects": len(values),
+            "subject_mean": values.mean(),
+            "subject_std": values.std(ddof=1) if len(values) > 1 else 0.0,
+            "ci95_low": np.quantile(samples, 0.025),
+            "ci95_high": np.quantile(samples, 0.975),
+        })
+    return pd.DataFrame(rows)
 
-    fig, ax = plt.subplots(figsize=(7, 5))
-    ax.plot(df["coverage"], df["accepted_accuracy"], marker="o")
-    ax.set_xlabel("Coverage")
-    ax.set_ylabel("Accuracy on accepted predictions")
-    ax.set_title(title)
-    ax.grid(True)
-    fig.tight_layout()
-    fig.savefig(output_path, dpi=300)
-    plt.close(fig)
 
-
-def save_model_comparison_plot(df: pd.DataFrame, output_path: Path, title: str) -> None:
-    if df.empty:
-        return
-
-    metrics = [
-        "accuracy",
-        "balanced_accuracy",
-        "macro_f1",
-        "cohen_kappa",
-        "roc_auc_ovr_macro",
-    ]
-
-    available_metrics = [m for m in metrics if m in df.columns]
-
-    plot_df = df.melt(
-        id_vars=["classifier"],
-        value_vars=available_metrics,
-        var_name="metric",
-        value_name="value",
+def classification_report_frame(
+    y_true: np.ndarray, y_pred: np.ndarray, class_names: list[str]
+) -> pd.DataFrame:
+    precision, recall, f1, support = precision_recall_fscore_support(
+        y_true,
+        y_pred,
+        labels=np.arange(len(class_names)),
+        zero_division=0,
     )
+    return pd.DataFrame({
+        "class_id": np.arange(len(class_names)),
+        "class_name": class_names,
+        "precision": precision,
+        "recall": recall,
+        "f1": f1,
+        "support": support,
+    })
 
-    fig, ax = plt.subplots(figsize=(10, 6))
 
-    classifiers = plot_df["classifier"].unique()
-    x_labels = available_metrics
-    x = np.arange(len(x_labels))
-    width = 0.8 / max(len(classifiers), 1)
+# ----------------------------------------------------------------------
+# FIGURE REPORT-READY
+# ----------------------------------------------------------------------
 
-    for idx, classifier in enumerate(classifiers):
-        subset = plot_df[plot_df["classifier"] == classifier]
-        values = [
-            subset.loc[subset["metric"] == metric, "value"].values[0]
-            if metric in subset["metric"].values else np.nan
-            for metric in x_labels
-        ]
+def create_model_figures(
+    predictions: pd.DataFrame,
+    subject_metrics: pd.DataFrame,
+    class_report: pd.DataFrame,
+    validation: pd.DataFrame,
+    class_names: list[str],
+    directory: Path,
+    args: argparse.Namespace,
+) -> tuple[list[Path], pd.DataFrame]:
+    paths: list[Path] = []
+    y_true = predictions["y_true"].to_numpy(dtype=int)
+    y_pred = predictions["y_pred"].to_numpy(dtype=int)
+    probability = predictions[
+        [f"prob_{name}" for name in class_names]
+    ].to_numpy(dtype=float)
 
-        ax.bar(
-            x + idx * width - (len(classifiers) - 1) * width / 2,
-            values,
+    counts = confusion_matrix(y_true, y_pred, labels=np.arange(len(class_names)))
+    normalized = counts / np.maximum(counts.sum(axis=1, keepdims=True), 1)
+    for matrix, stem, value_format, title in [
+        (counts, "confusion_matrix_counts", "d", "Confusion matrix — counts"),
+        (
+            normalized,
+            "confusion_matrix_normalized",
+            ".2f",
+            "Confusion matrix — row-normalized",
+        ),
+    ]:
+        figure, axis = plt.subplots(figsize=(7, 6))
+        image = axis.imshow(matrix, cmap="Blues", vmin=0)
+        for row in range(len(class_names)):
+            for column in range(len(class_names)):
+                axis.text(
+                    column,
+                    row,
+                    format(matrix[row, column], value_format),
+                    ha="center",
+                    va="center",
+                    color=("white" if matrix[row, column] > matrix.max() / 2 else "black"),
+                )
+        axis.set_xticks(range(len(class_names)), class_names, rotation=30, ha="right")
+        axis.set_yticks(range(len(class_names)), class_names)
+        axis.set_xlabel("Predicted class")
+        axis.set_ylabel("True class")
+        axis.set_title(title)
+        figure.colorbar(image, ax=axis, fraction=0.046)
+        figure.tight_layout()
+        paths.extend(save_figure_pair(figure, directory, stem, args.figure_dpi))
+
+    one_hot = label_binarize(y_true, classes=np.arange(len(class_names)))
+    figure, axis = plt.subplots(figsize=(8, 6))
+    for class_index, class_name in enumerate(class_names):
+        false_positive, true_positive, _ = roc_curve(
+            one_hot[:, class_index], probability[:, class_index]
+        )
+        class_auc = np.trapezoid(true_positive, false_positive)
+        axis.plot(false_positive, true_positive, label=f"{class_name} ({class_auc:.3f})")
+    axis.plot([0, 1], [0, 1], "--", color="grey", label="Chance")
+    axis.set_xlabel("False-positive rate")
+    axis.set_ylabel("True-positive rate")
+    axis.set_title("One-vs-rest ROC curves")
+    axis.legend(frameon=False)
+    axis.grid(alpha=0.25)
+    paths.extend(save_figure_pair(figure, directory, "roc_curves_ovr", args.figure_dpi))
+
+    figure, axis = plt.subplots(figsize=(10, 5.5))
+    positions = np.arange(len(subject_metrics))
+    width = 0.36
+    axis.bar(positions - width / 2, subject_metrics["accuracy"], width, label="Accuracy")
+    axis.bar(positions + width / 2, subject_metrics["macro_f1"], width, label="Macro-F1")
+    axis.axhline(CHANCE_LEVEL, linestyle="--", color="#D62728", label="Chance accuracy")
+    axis.set_xticks(positions, subject_metrics["subject"].astype(str))
+    axis.set_ylim(0, 1)
+    axis.set_xlabel("Subject")
+    axis.set_ylabel("Score")
+    axis.set_title("Performance by subject")
+    axis.legend(frameon=False)
+    axis.grid(axis="y", alpha=0.25)
+    paths.extend(save_figure_pair(figure, directory, "performance_by_subject", args.figure_dpi))
+
+    figure, axis = plt.subplots(figsize=(9, 5.5))
+    positions = np.arange(len(class_report))
+    width = 0.25
+    for offset, metric in enumerate(["precision", "recall", "f1"]):
+        axis.bar(
+            positions + (offset - 1) * width,
+            class_report[metric],
             width,
-            label=classifier,
+            label=metric.capitalize(),
         )
+    axis.set_xticks(positions, class_report["class_name"], rotation=25, ha="right")
+    axis.set_ylim(0, 1)
+    axis.set_ylabel("Score")
+    axis.set_title("Class-wise performance")
+    axis.legend(frameon=False)
+    axis.grid(axis="y", alpha=0.25)
+    paths.extend(save_figure_pair(figure, directory, "classwise_metrics", args.figure_dpi))
 
-    ax.set_xticks(x)
-    ax.set_xticklabels(x_labels, rotation=30, ha="right")
-    ax.set_ylim(0, 1)
-    ax.set_ylabel("Score")
-    ax.set_title(title)
-    ax.legend()
-    fig.tight_layout()
-    fig.savefig(output_path, dpi=300)
-    plt.close(fig)
+    _, calibration = expected_calibration_error(
+        y_true, y_pred, probability, args.calibration_bins
+    )
+    nonempty = calibration.loc[calibration["count"] > 0]
+    figure, axis = plt.subplots(figsize=(7, 6))
+    axis.plot([0, 1], [0, 1], "--", color="grey", label="Perfect calibration")
+    axis.plot(
+        nonempty["mean_confidence"],
+        nonempty["empirical_accuracy"],
+        marker="o",
+        label="Model",
+    )
+    axis.set_xlim(0, 1)
+    axis.set_ylim(0, 1)
+    axis.set_xlabel("Mean confidence")
+    axis.set_ylabel("Empirical accuracy")
+    axis.set_title("Top-label reliability diagram")
+    axis.legend(frameon=False)
+    axis.grid(alpha=0.25)
+    paths.extend(save_figure_pair(figure, directory, "reliability_diagram", args.figure_dpi))
+
+    if not validation.empty:
+        summary = (
+            validation.groupby(["classifier", "candidate_id"], as_index=False)["macro_f1"]
+            .mean()
+        )
+        pivot = summary.pivot(index="classifier", columns="candidate_id", values="macro_f1")
+        figure, axis = plt.subplots(figsize=(8, 4.5))
+        image = axis.imshow(pivot.to_numpy(), cmap="viridis", vmin=0, vmax=1)
+        for row in range(len(pivot.index)):
+            for column in range(len(pivot.columns)):
+                value = pivot.iloc[row, column]
+                axis.text(column, row, f"{value:.3f}", ha="center", va="center", color="white")
+        axis.set_xticks(range(len(pivot.columns)), pivot.columns)
+        axis.set_yticks(range(len(pivot.index)), pivot.index)
+        axis.set_xlabel("Candidate")
+        axis.set_ylabel("Classifier")
+        axis.set_title("Mean inner-validation macro-F1")
+        figure.colorbar(image, ax=axis, label="Macro-F1")
+        paths.extend(save_figure_pair(figure, directory, "inner_validation_scores", args.figure_dpi))
+    return paths, calibration
 
 
-# ----------------------------------------------------------------------
-# INTERPRETABILITY OUTPUTS
-# ----------------------------------------------------------------------
+def create_feature_figures(
+    features: pd.DataFrame, directory: Path, dpi: int
+) -> list[Path]:
+    paths: list[Path] = []
+    summary = (
+        features.groupby(["band_low_hz", "band_high_hz"], as_index=False)
+        .agg(
+            selection_rate=("selected", "mean"),
+            mean_mi=("mutual_information_score", "mean"),
+        )
+    )
+    labels = [
+        f"{low:g}-{high:g}"
+        for low, high in zip(summary["band_low_hz"], summary["band_high_hz"])
+    ]
+    figure, axes = plt.subplots(1, 2, figsize=(11, 4.8))
+    axes[0].bar(labels, summary["selection_rate"], color="#4C78A8")
+    axes[0].set_ylim(0, 1)
+    axes[0].set_ylabel("Selected-feature proportion")
+    axes[0].set_xlabel("Band (Hz)")
+    axes[0].set_title("MI selection frequency by band")
+    axes[1].bar(labels, summary["mean_mi"], color="#F58518")
+    axes[1].set_ylabel("Mean mutual information")
+    axes[1].set_xlabel("Band (Hz)")
+    axes[1].set_title("Mean MI score by band")
+    for axis in axes:
+        axis.tick_params(axis="x", rotation=30)
+        axis.grid(axis="y", alpha=0.25)
+    figure.tight_layout()
+    paths.extend(save_figure_pair(figure, directory, "fbcsp_band_importance", dpi))
+    summary.to_csv(directory.parent / "band_importance_summary.csv", index=False)
+    return paths
 
-def save_feature_outputs(
-    model: Pipeline,
-    output_dir: Path,
-    class_names: List[str],
-    command_names: List[str],
+
+def create_protocol_comparison(
+    metrics: list[dict[str, Any]], directory: Path, dpi: int
 ) -> None:
-    """
-    Save FBCSP feature scores and classifier-level coefficients/importances.
-    """
-
-    fbcsp: FilterBankCSP = model.named_steps["fbcsp"]
-    selector: SelectKBest = model.named_steps["feature_selection"]
-    classifier = model.named_steps["classifier"]
-
-    feature_names = fbcsp.get_feature_names_out()
-    scores = selector.scores_
-    support = selector.get_support()
-    selected_feature_names = feature_names[support]
-
-    feature_df = pd.DataFrame({
-        "feature_name": feature_names,
-        "mutual_information_score": scores,
-        "selected": support,
-    }).sort_values("mutual_information_score", ascending=False)
-
-    feature_df.to_csv(output_dir / "fbcsp_feature_scores.csv", index=False)
-
-    selected_df = pd.DataFrame({
-        "selected_feature_name": selected_feature_names,
-    })
-    selected_df.to_csv(output_dir / "selected_features.csv", index=False)
-
-    # Linear classifier coefficients: LDA and Logistic Regression.
-    if hasattr(classifier, "coef_"):
-        coef = np.asarray(classifier.coef_)
-
-        if coef.ndim == 1:
-            coef = coef.reshape(1, -1)
-
-        rows = []
-
-        for class_idx in range(coef.shape[0]):
-            class_name = class_names[class_idx] if class_idx < len(class_names) else f"class_{class_idx}"
-            command = command_names[class_idx] if class_idx < len(command_names) else class_name
-
-            for feat_idx, feat_name in enumerate(selected_feature_names):
-                value = coef[class_idx, feat_idx]
-                rows.append({
-                    "class_index": class_idx,
-                    "class_name": class_name,
-                    "command": command,
-                    "feature_name": feat_name,
-                    "coefficient": value,
-                    "abs_coefficient": abs(value),
-                })
-
-        pd.DataFrame(rows).to_csv(output_dir / "classifier_coefficients.csv", index=False)
-
-    # Tree-based feature importance: XGBoost.
-    if hasattr(classifier, "feature_importances_"):
-        importances = np.asarray(classifier.feature_importances_)
-
-        importance_df = pd.DataFrame({
-            "feature_name": selected_feature_names,
-            "importance": importances,
-        }).sort_values("importance", ascending=False)
-
-        importance_df.to_csv(output_dir / "xgboost_feature_importances.csv", index=False)
-
-    # CSP patterns and filters per band.
-    patterns_dir = output_dir / "csp_patterns"
-    ensure_dir(patterns_dir)
-
-    for low_high, csp in zip(fbcsp.bands, fbcsp.csps_):
-        low, high = low_high
-        np.save(patterns_dir / f"patterns_band_{low:g}_{high:g}.npy", csp.patterns_)
-        np.save(patterns_dir / f"filters_band_{low:g}_{high:g}.npy", csp.filters_)
+    frame = pd.DataFrame(metrics)
+    frame.to_csv(directory / "classifier_comparison.csv", index=False)
+    selected = ["accuracy", "balanced_accuracy", "macro_f1", "kappa", "macro_ovr_roc_auc"]
+    positions = np.arange(len(selected))
+    width = 0.8 / len(frame)
+    figure, axis = plt.subplots(figsize=(11, 6))
+    for index, row in frame.iterrows():
+        offset = (index - (len(frame) - 1) / 2) * width
+        axis.bar(
+            positions + offset,
+            [row[column] for column in selected],
+            width,
+            label=row["classifier"],
+        )
+    axis.axhline(CHANCE_LEVEL, linestyle="--", color="#D62728", label="Chance accuracy")
+    axis.set_xticks(
+        positions,
+        ["Accuracy", "Balanced accuracy", "Macro-F1", "Kappa", "Macro OvR AUC"],
+        rotation=25,
+        ha="right",
+    )
+    axis.set_ylim(-0.05, 1)
+    axis.set_ylabel("Score")
+    axis.set_title("FBCSP classifier ablation")
+    axis.legend(frameon=False)
+    axis.grid(axis="y", alpha=0.25)
+    save_figure_pair(figure, directory / "figures", "classifier_comparison", dpi)
 
 
 # ----------------------------------------------------------------------
-# PREDICTION SAVING
+# ESECUZIONE DI UN PROTOCOLLO
 # ----------------------------------------------------------------------
 
-def predict_with_probability(
-    model: Pipeline,
-    X: np.ndarray,
-) -> Tuple[np.ndarray, Optional[np.ndarray]]:
-    y_pred = model.predict(X).astype(int)
-
-    if hasattr(model, "predict_proba"):
-        y_proba = model.predict_proba(X)
-    else:
-        y_proba = None
-
-    return y_pred, y_proba
-
-
-def save_predictions(
-    y_true: np.ndarray,
-    y_pred: np.ndarray,
-    y_proba: Optional[np.ndarray],
-    class_names: List[str],
-    command_names: List[str],
-    output_path: Path,
-    subjects: Optional[np.ndarray] = None,
-) -> None:
-    df = pd.DataFrame({
-        "y_true": y_true,
-        "y_pred": y_pred,
-        "true_class": [class_names[int(i)] for i in y_true],
-        "pred_class": [class_names[int(i)] for i in y_pred],
-        "true_command": [command_names[int(i)] for i in y_true],
-        "pred_command": [command_names[int(i)] for i in y_pred],
-        "correct": y_true == y_pred,
-    })
-
-    if subjects is not None:
-        df.insert(0, "subject", np.ravel(subjects))
-
-    if y_proba is not None:
-        df["confidence"] = np.max(y_proba, axis=1)
-
-        for idx, command in enumerate(command_names):
-            df[f"proba_{command}"] = y_proba[:, idx]
-
-    df.to_csv(output_path, index=False)
-
-
-# ----------------------------------------------------------------------
-# SINGLE MODEL RUN
-# ----------------------------------------------------------------------
-
-def run_single_model(
-    X_train: np.ndarray,
-    y_train: np.ndarray,
-    X_test: np.ndarray,
-    y_test: np.ndarray,
+def run_protocol(
+    protocol: str,
+    units: list[dict[str, Any]],
+    filtered: list[np.ndarray],
+    data: dict[str, Any],
     config: FBCSPConfig,
-    classifier_name: str,
-    class_names: List[str],
-    command_names: List[str],
+    data_path: Path,
+    loso_dir: Path,
+    input_checks: pd.DataFrame,
     output_dir: Path,
-    subjects_test: Optional[np.ndarray] = None,
-    save_model: bool = False,
-    save_features: bool = True,
-) -> Dict[str, Any]:
-    """
-    Train and evaluate one FBCSP pipeline with one final classifier.
-    """
+    args: argparse.Namespace,
+) -> list[dict[str, Any]]:
+    """Esegue tuning, outer refit e test per tutte le unità del protocollo."""
 
-    ensure_dir(output_dir)
+    protocol_dir = output_dir / protocol
+    preflight_directory(protocol_dir, args.overwrite)
+    representation_dir = protocol_dir / "fbcsp_representation"
+    patterns_dir = representation_dir / "csp_patterns"
+    representation_dir.mkdir(parents=True, exist_ok=True)
 
-    n_classes = len(class_names)
-
-    model, pipeline_params = build_fbcsp_pipeline(
-        config=config,
-        classifier_name=classifier_name,
-        n_classes=n_classes,
-    )
-
-    display_name = CLASSIFIER_DISPLAY_NAMES[classifier_name]
-
-    print(f"\nTraining {display_name}...")
-    model.fit(X_train, y_train)
-
-    y_pred, y_proba = predict_with_probability(model, X_test)
-
-    metrics = compute_metrics(
-        y_true=y_test,
-        y_pred=y_pred,
-        y_proba=y_proba,
-        class_names=class_names,
-        command_names=command_names,
-    )
-
-    run_config = {
-        "display_name": display_name,
-        "classifier_name": classifier_name,
-        "pipeline_params": pipeline_params,
-        "fbcsp_config": {
-            "sfreq": config.sfreq,
-            "bands": config.bands,
-            "n_csp_components": config.n_csp_components,
-            "k_features": config.k_features,
-            "filter_order": config.filter_order,
-            "random_state": config.random_state,
-        },
-        "class_names": class_names,
-        "command_names": command_names,
+    prediction_frames: dict[str, list[pd.DataFrame]] = {
+        name: [] for name in args.classifiers
     }
-
-    save_json(run_config, output_dir / "config.json")
-    save_json(metrics, output_dir / "metrics.json")
-
-    save_predictions(
-        y_true=y_test,
-        y_pred=y_pred,
-        y_proba=y_proba,
-        class_names=class_names,
-        command_names=command_names,
-        output_path=output_dir / "predictions.csv",
-        subjects=subjects_test,
-    )
-
-    save_classification_report_txt(
-        y_true=y_test,
-        y_pred=y_pred,
-        class_names=class_names,
-        command_names=command_names,
-        output_path=output_dir / "classification_report.txt",
-    )
-
-    save_confusion_matrix_outputs(
-        y_true=y_test,
-        y_pred=y_pred,
-        command_names=command_names,
-        output_dir=output_dir,
-        title=f"Confusion Matrix - {display_name}",
-    )
-
-    save_roc_curves(
-        y_true=y_test,
-        y_proba=y_proba,
-        class_names=class_names,
-        command_names=command_names,
-        output_dir=output_dir,
-        title=f"One-vs-Rest ROC Curves - {display_name}",
-    )
-
-    coverage_df = compute_coverage_vs_accuracy(y_test, y_pred, y_proba)
-
-    if not coverage_df.empty:
-        coverage_df.to_csv(output_dir / "coverage_vs_accuracy.csv", index=False)
-        save_coverage_plot(
-            coverage_df,
-            output_dir / "coverage_vs_accuracy.png",
-            title=f"Coverage vs Accepted Accuracy - {display_name}",
-        )
-
-    if save_features:
-        save_feature_outputs(
-            model=model,
-            output_dir=output_dir,
-            class_names=class_names,
-            command_names=command_names,
-        )
-
-    if save_model:
-        joblib.dump(model, output_dir / f"{classifier_name}_fbcsp_model.joblib")
-
-    return {
-        "model": model,
-        "y_pred": y_pred,
-        "y_proba": y_proba,
-        "metrics": metrics,
-        "display_name": display_name,
+    metric_rows: dict[str, list[dict[str, Any]]] = {
+        name: [] for name in args.classifiers
     }
+    validation_frames: dict[str, list[pd.DataFrame]] = {
+        name: [] for name in args.classifiers
+    }
+    selection_frames: dict[str, list[pd.DataFrame]] = {
+        name: [] for name in args.classifiers
+    }
+    feature_rows: list[dict[str, Any]] = []
 
+    print_header(f"{protocol.upper()} | FBCSP CLASSIFIER ABLATION")
+    print(f"Evaluation units: {len(units)}")
+    print(f"Classifiers:      {args.classifiers}")
+    print(f"Selected features:{min(config.k_features, len(config.bands) * config.n_csp_components)}")
 
-# ----------------------------------------------------------------------
-# POOLED EVALUATION
-# ----------------------------------------------------------------------
-
-def run_pooled_models(
-    X_train: np.ndarray,
-    y_train: np.ndarray,
-    X_test: np.ndarray,
-    y_test: np.ndarray,
-    config: FBCSPConfig,
-    classifiers: List[str],
-    class_names: List[str],
-    command_names: List[str],
-    output_dir: Path,
-    subjects_test: Optional[np.ndarray] = None,
-    save_models: bool = False,
-) -> pd.DataFrame:
-    """
-    Train pooled models across all subjects.
-    """
-
-    pooled_root = output_dir / "pooled"
-    ensure_dir(pooled_root)
-
-    rows = []
-
-    for classifier_name in classifiers:
-        model_dir = pooled_root / classifier_name
-
-        result = run_single_model(
-            X_train=X_train,
-            y_train=y_train,
-            X_test=X_test,
-            y_test=y_test,
-            config=config,
-            classifier_name=classifier_name,
-            class_names=class_names,
-            command_names=command_names,
-            output_dir=model_dir,
-            subjects_test=subjects_test,
-            save_model=save_models,
-            save_features=True,
-        )
-
-        metrics = result["metrics"]
-
-        row = {
-            "mode": "pooled",
-            "classifier": classifier_name,
-            "display_name": result["display_name"],
-            "accuracy": metrics["accuracy"],
-            "balanced_accuracy": metrics["balanced_accuracy"],
-            "macro_f1": metrics["macro_f1"],
-            "cohen_kappa": metrics["cohen_kappa"],
-            "roc_auc_ovr_macro": metrics.get("roc_auc_ovr_macro"),
-            "roc_auc_ovr_weighted": metrics.get("roc_auc_ovr_weighted"),
-        }
-
-        rows.append(row)
-
-        print(f"\nPooled results - {result['display_name']}")
-        print(f"Accuracy:          {row['accuracy']:.4f}")
-        print(f"Balanced accuracy: {row['balanced_accuracy']:.4f}")
-        print(f"Macro-F1:          {row['macro_f1']:.4f}")
-        print(f"Cohen's kappa:     {row['cohen_kappa']:.4f}")
-
-        if row["roc_auc_ovr_macro"] is not None:
-            print(f"Macro ROC-AUC OVR: {row['roc_auc_ovr_macro']:.4f}")
-
-    comparison_df = pd.DataFrame(rows)
-    comparison_df.to_csv(pooled_root / "pooled_model_comparison.csv", index=False)
-
-    save_json(
-        {"pooled_model_comparison": rows},
-        pooled_root / "pooled_model_comparison.json",
-    )
-
-    save_model_comparison_plot(
-        df=comparison_df,
-        output_path=pooled_root / "pooled_model_comparison.png",
-        title="Pooled FBCSP Classifier Comparison",
-    )
-
-    return comparison_df
-
-
-# ----------------------------------------------------------------------
-# SUBJECT-WISE EVALUATION
-# ----------------------------------------------------------------------
-
-def run_subjectwise_models(
-    X_train: np.ndarray,
-    y_train: np.ndarray,
-    subjects_train: np.ndarray,
-    X_test: np.ndarray,
-    y_test: np.ndarray,
-    subjects_test: np.ndarray,
-    config: FBCSPConfig,
-    classifiers: List[str],
-    class_names: List[str],
-    command_names: List[str],
-    output_dir: Path,
-    save_models: bool = False,
-) -> pd.DataFrame:
-    """
-    Train one model per subject for each classifier.
-
-    This is important for MI-EEG because discriminative patterns are often
-    strongly subject-specific.
-    """
-
-    subjectwise_root = output_dir / "subjectwise"
-    ensure_dir(subjectwise_root)
-
-    subjects_train = np.ravel(subjects_train)
-    subjects_test = np.ravel(subjects_test)
-
-    common_subjects = sorted(
-        set(subjects_train.tolist()).intersection(set(subjects_test.tolist()))
-    )
-
-    if not common_subjects:
-        raise ValueError("No common subjects found between train and test.")
-
-    summary_rows = []
-
-    for classifier_name in classifiers:
-        classifier_dir = subjectwise_root / classifier_name
-        ensure_dir(classifier_dir)
-
-        all_true = []
-        all_pred = []
-        all_proba = []
-        all_subjects = []
-        per_subject_rows = []
-
-        display_name = CLASSIFIER_DISPLAY_NAMES[classifier_name]
-
-        print("\n" + "-" * 70)
-        print(f"Subject-wise evaluation: {display_name}")
-        print("-" * 70)
-
-        for subject in common_subjects:
-            train_mask = subjects_train == subject
-            test_mask = subjects_test == subject
-
-            subject_dir = classifier_dir / f"subject_{sanitize_filename(subject)}"
-
-            result = run_single_model(
-                X_train=X_train[train_mask],
-                y_train=y_train[train_mask],
-                X_test=X_test[test_mask],
-                y_test=y_test[test_mask],
-                config=config,
-                classifier_name=classifier_name,
-                class_names=class_names,
-                command_names=command_names,
-                output_dir=subject_dir,
-                subjects_test=subjects_test[test_mask],
-                save_model=save_models,
-                save_features=False,
-            )
-
-            metrics = result["metrics"]
-
-            per_subject_rows.append({
-                "subject": subject,
-                "classifier": classifier_name,
-                "display_name": display_name,
-                "n_train": int(np.sum(train_mask)),
-                "n_test": int(np.sum(test_mask)),
-                "accuracy": metrics["accuracy"],
-                "balanced_accuracy": metrics["balanced_accuracy"],
-                "macro_f1": metrics["macro_f1"],
-                "cohen_kappa": metrics["cohen_kappa"],
-                "roc_auc_ovr_macro": metrics.get("roc_auc_ovr_macro"),
-                "roc_auc_ovr_weighted": metrics.get("roc_auc_ovr_weighted"),
-            })
-
-            all_true.append(y_test[test_mask])
-            all_pred.append(result["y_pred"])
-            all_subjects.append(subjects_test[test_mask])
-
-            if result["y_proba"] is not None:
-                all_proba.append(result["y_proba"])
-
-        per_subject_df = pd.DataFrame(per_subject_rows)
-        per_subject_df.to_csv(classifier_dir / "per_subject_metrics.csv", index=False)
-
-        y_true_all = np.concatenate(all_true)
-        y_pred_all = np.concatenate(all_pred)
-        subjects_all = np.concatenate(all_subjects)
-
-        if len(all_proba) == len(common_subjects):
-            y_proba_all = np.concatenate(all_proba)
-        else:
-            y_proba_all = None
-
-        aggregate_metrics = compute_metrics(
-            y_true=y_true_all,
-            y_pred=y_pred_all,
-            y_proba=y_proba_all,
-            class_names=class_names,
-            command_names=command_names,
-        )
-
-        aggregate_metrics["per_subject_mean"] = {
-            "accuracy": per_subject_df["accuracy"].mean(),
-            "balanced_accuracy": per_subject_df["balanced_accuracy"].mean(),
-            "macro_f1": per_subject_df["macro_f1"].mean(),
-            "cohen_kappa": per_subject_df["cohen_kappa"].mean(),
-            "roc_auc_ovr_macro": per_subject_df["roc_auc_ovr_macro"].mean(),
-        }
-
-        aggregate_metrics["per_subject_std"] = {
-            "accuracy": per_subject_df["accuracy"].std(),
-            "balanced_accuracy": per_subject_df["balanced_accuracy"].std(),
-            "macro_f1": per_subject_df["macro_f1"].std(),
-            "cohen_kappa": per_subject_df["cohen_kappa"].std(),
-            "roc_auc_ovr_macro": per_subject_df["roc_auc_ovr_macro"].std(),
-        }
-
-        save_json(aggregate_metrics, classifier_dir / "aggregate_metrics.json")
-
-        save_predictions(
-            y_true=y_true_all,
-            y_pred=y_pred_all,
-            y_proba=y_proba_all,
-            class_names=class_names,
-            command_names=command_names,
-            output_path=classifier_dir / "aggregate_predictions.csv",
-            subjects=subjects_all,
-        )
-
-        save_confusion_matrix_outputs(
-            y_true=y_true_all,
-            y_pred=y_pred_all,
-            command_names=command_names,
-            output_dir=classifier_dir,
-            title=f"Aggregate Confusion Matrix - Subject-wise {display_name}",
-            prefix="aggregate_",
-        )
-
-        save_roc_curves(
-            y_true=y_true_all,
-            y_proba=y_proba_all,
-            class_names=class_names,
-            command_names=command_names,
-            output_dir=classifier_dir,
-            title=f"Aggregate ROC Curves - Subject-wise {display_name}",
-            prefix="aggregate_",
-        )
-
-        coverage_df = compute_coverage_vs_accuracy(y_true_all, y_pred_all, y_proba_all)
-
-        if not coverage_df.empty:
-            coverage_df.to_csv(
-                classifier_dir / "aggregate_coverage_vs_accuracy.csv",
-                index=False,
-            )
-            save_coverage_plot(
-                coverage_df,
-                classifier_dir / "aggregate_coverage_vs_accuracy.png",
-                title=f"Aggregate Coverage vs Accuracy - Subject-wise {display_name}",
-            )
-
-        summary_row = {
-            "mode": "subjectwise_aggregate",
-            "classifier": classifier_name,
-            "display_name": display_name,
-            "accuracy": aggregate_metrics["accuracy"],
-            "balanced_accuracy": aggregate_metrics["balanced_accuracy"],
-            "macro_f1": aggregate_metrics["macro_f1"],
-            "cohen_kappa": aggregate_metrics["cohen_kappa"],
-            "roc_auc_ovr_macro": aggregate_metrics.get("roc_auc_ovr_macro"),
-            "roc_auc_ovr_weighted": aggregate_metrics.get("roc_auc_ovr_weighted"),
-            "per_subject_mean_accuracy": aggregate_metrics["per_subject_mean"]["accuracy"],
-            "per_subject_std_accuracy": aggregate_metrics["per_subject_std"]["accuracy"],
-            "per_subject_mean_macro_f1": aggregate_metrics["per_subject_mean"]["macro_f1"],
-            "per_subject_std_macro_f1": aggregate_metrics["per_subject_std"]["macro_f1"],
-        }
-
-        summary_rows.append(summary_row)
-
-        print(f"\nSubject-wise aggregate results - {display_name}")
-        print(f"Accuracy:          {summary_row['accuracy']:.4f}")
-        print(f"Balanced accuracy: {summary_row['balanced_accuracy']:.4f}")
-        print(f"Macro-F1:          {summary_row['macro_f1']:.4f}")
-        print(f"Cohen's kappa:     {summary_row['cohen_kappa']:.4f}")
-
-        if summary_row["roc_auc_ovr_macro"] is not None:
-            print(f"Macro ROC-AUC OVR: {summary_row['roc_auc_ovr_macro']:.4f}")
-
+    for unit_number, unit in enumerate(units, start=1):
+        validate_unit(unit, data, args.strict)
         print(
-            f"Per-subject accuracy mean ± std: "
-            f"{summary_row['per_subject_mean_accuracy']:.4f} ± "
-            f"{summary_row['per_subject_std_accuracy']:.4f}"
+            f"Unit {unit_number}/{len(units)}: {unit['unit_id']} | "
+            f"train={len(unit['train_indices'])} "
+            f"test={len(unit['test_indices'])} "
+            f"inner={len(unit['inner_splits'])}"
+        )
+        selected, validation, selection = select_candidates(
+            filtered, data, unit, args.classifiers, config, args
+        )
+        outer_representation, X_train = fit_representation(
+            filtered, unit["train_indices"], data["y"], config
+        )
+        X_test = transform_representation(
+            outer_representation, filtered, unit["test_indices"]
+        )
+        feature_rows.extend(
+            representation_feature_rows(
+                outer_representation, protocol, unit, config
+            )
+        )
+        save_csp_patterns(
+            outer_representation, patterns_dir, unit, config
         )
 
-    summary_df = pd.DataFrame(summary_rows)
-    summary_df.to_csv(
-        subjectwise_root / "subjectwise_model_comparison.csv",
-        index=False,
+        for name in args.classifiers:
+            model, device = fit_decision_model(
+                name,
+                selected[name],
+                X_train,
+                data["y"][unit["train_indices"]],
+                len(data["class_names"]),
+                args,
+            )
+            prediction = model.predict(X_test).astype(int)
+            probability = aligned_probabilities(
+                model, X_test, len(data["class_names"])
+            )
+            metrics, _ = compute_metrics(
+                data["y"][unit["test_indices"]],
+                prediction,
+                probability,
+                len(data["class_names"]),
+                args.calibration_bins,
+            )
+            metrics.update({
+                "protocol": protocol,
+                "classifier": name,
+                "unit_id": unit["unit_id"],
+                "outer_fold": unit["outer_fold"],
+                "held_out_subject": unit["held_out_subject"],
+                "n_train": len(unit["train_indices"]),
+                "n_test": len(unit["test_indices"]),
+                "device": device,
+            })
+            prediction_frames[name].append(predictions_frame(
+                data,
+                unit["test_indices"],
+                prediction,
+                probability,
+                protocol,
+                name,
+                unit,
+            ))
+            metric_rows[name].append(metrics)
+            validation_frames[name].append(
+                validation.loc[validation["classifier"] == name].copy()
+            )
+            selection_frames[name].append(
+                selection.loc[selection["classifier"] == name].copy()
+            )
+            if args.save_models:
+                model_dir = protocol_dir / name / "models"
+                model_dir.mkdir(parents=True, exist_ok=True)
+                joblib.dump(
+                    {
+                        "representation": {
+                            "csps": outer_representation.csps,
+                            "selector": outer_representation.selector,
+                            "feature_names": outer_representation.feature_names,
+                        },
+                        "classifier": model,
+                        "selected_parameters": selected[name],
+                        "class_names": data["class_names"],
+                    },
+                    model_dir / f"{unit['unit_id']}.joblib",
+                )
+            print(
+                f"  {name}: selected={selected[name]} | "
+                f"accuracy={metrics['accuracy']:.4f} | "
+                f"macro-F1={metrics['macro_f1']:.4f}"
+            )
+        del outer_representation, X_train, X_test
+
+    feature_frame = pd.DataFrame(feature_rows)
+    feature_frame.to_csv(
+        representation_dir / "outer_feature_scores.csv", index=False
     )
-
-    save_json(
-        {"subjectwise_model_comparison": summary_rows},
-        subjectwise_root / "subjectwise_model_comparison.json",
+    feature_paths = create_feature_figures(
+        feature_frame, representation_dir / "figures", args.figure_dpi
     )
+    input_checks.to_csv(protocol_dir / "input_validation_checks.csv", index=False)
 
-    save_model_comparison_plot(
-        df=summary_df,
-        output_path=subjectwise_root / "subjectwise_model_comparison.png",
-        title="Subject-wise FBCSP Classifier Comparison",
-    )
+    expected_predictions = 5184 if protocol == "loso" else 2592
+    protocol_metrics: list[dict[str, Any]] = []
+    for name in args.classifiers:
+        model_dir = protocol_dir / name
+        model_dir.mkdir(parents=True, exist_ok=True)
+        predictions = pd.concat(prediction_frames[name], ignore_index=True)
+        units_table = pd.DataFrame(metric_rows[name])
+        validation = pd.concat(validation_frames[name], ignore_index=True)
+        selection = pd.concat(selection_frames[name], ignore_index=True)
+        if args.strict and len(predictions) != expected_predictions:
+            raise ValueError(
+                f"{protocol}/{name}: attese {expected_predictions} predizioni, "
+                f"trovate {len(predictions)}."
+            )
+        if args.strict and protocol == "loso":
+            counts = predictions["canonical_trial_index"].value_counts()
+            if len(counts) != 5184 or not (counts == 1).all():
+                raise ValueError(
+                    "Nel LOSO ogni trial deve apparire una sola volta negli outer test."
+                )
 
-    return summary_df
-
-
-# ----------------------------------------------------------------------
-# ARGPARSE
-# ----------------------------------------------------------------------
-
-def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(
-        description=(
-            "FBCSP + feature selection + classifier ablation for "
-            "4-class Motor Imagery EEG."
+        probability = predictions[
+            [f"prob_{class_name}" for class_name in data["class_names"]]
+        ].to_numpy(dtype=float)
+        overall, _ = compute_metrics(
+            predictions["y_true"].to_numpy(dtype=int),
+            predictions["y_pred"].to_numpy(dtype=int),
+            probability,
+            len(data["class_names"]),
+            args.calibration_bins,
         )
-    )
+        overall.update({"protocol": protocol, "classifier": name})
+        subject_metrics = metrics_by_subject(
+            predictions, len(data["class_names"]), args.calibration_bins
+        )
+        bootstrap = bootstrap_subject_summary(
+            subject_metrics, args.bootstrap_iterations, args.seed
+        )
+        class_report = classification_report_frame(
+            predictions["y_true"].to_numpy(dtype=int),
+            predictions["y_pred"].to_numpy(dtype=int),
+            data["class_names"],
+        )
+        cm = confusion_matrix(
+            predictions["y_true"],
+            predictions["y_pred"],
+            labels=np.arange(len(data["class_names"])),
+        )
+        cm_normalized = cm / np.maximum(cm.sum(axis=1, keepdims=True), 1)
 
-    parser.add_argument(
-        "--data_path",
-        type=str,
-        default="processed/bciciv2a_csp_ready.npz",
-        help="Path to CSP-ready .npz file generated by 4-split_and_preprocess.py.",
-    )
+        predictions.to_csv(model_dir / "predictions.csv", index=False)
+        units_table.to_csv(model_dir / "unit_metrics.csv", index=False)
+        validation.to_csv(model_dir / "inner_validation_scores.csv", index=False)
+        selection.to_csv(model_dir / "selected_hyperparameters.csv", index=False)
+        subject_metrics.to_csv(model_dir / "subject_metrics.csv", index=False)
+        bootstrap.to_csv(model_dir / "subject_bootstrap_summary.csv", index=False)
+        class_report.to_csv(model_dir / "classification_report.csv", index=False)
+        pd.DataFrame(
+            cm, index=data["class_names"], columns=data["class_names"]
+        ).to_csv(model_dir / "confusion_matrix_counts.csv")
+        pd.DataFrame(
+            cm_normalized,
+            index=data["class_names"],
+            columns=data["class_names"],
+        ).to_csv(model_dir / "confusion_matrix_normalized.csv")
+        write_json(overall, model_dir / "overall_metrics.json")
+        pd.DataFrame([overall]).to_csv(model_dir / "overall_metrics.csv", index=False)
 
-    parser.add_argument(
-        "--output_dir",
-        type=str,
-        default="results/baseline_fbcsp",
-        help="Directory where FBCSP results will be saved.",
-    )
+        figure_paths, calibration = create_model_figures(
+            predictions,
+            subject_metrics,
+            class_report,
+            validation,
+            data["class_names"],
+            model_dir / "figures",
+            args,
+        )
+        calibration.to_csv(model_dir / "calibration_bins.csv", index=False)
 
-    parser.add_argument(
-        "--mode",
-        type=str,
-        choices=["pooled", "subjectwise", "both"],
-        default="both",
-        help="Evaluation mode: pooled, subjectwise, or both.",
-    )
+        script_path = Path(__file__).resolve()
+        manifest = {
+            "schema_version": "1.0",
+            "generated_at_utc": datetime.now(timezone.utc).isoformat(),
+            "purpose": "leakage_safe_fbcsp_classifier_ablation",
+            "protocol": {
+                "name": protocol,
+                "test_used_for_model_or_feature_selection": False,
+                "interpretation": {
+                    "cross_session": (
+                        "train 0train; test 1test; same subjects in both"
+                    ),
+                    "subjectwise_cross_session": (
+                        "one model per subject; train 0train; test 1test"
+                    ),
+                    "loso": (
+                        "nested subject-independent evaluation; one unseen "
+                        "subject per outer fold"
+                    ),
+                }[protocol],
+            },
+            "representation": {
+                **asdict(config),
+                "pipeline": (
+                    "fixed per-trial Butterworth filter bank -> train-fitted "
+                    "multiclass CSP -> train-fitted mutual information SelectKBest"
+                ),
+                "global_filtering_is_safe_because": (
+                    "fixed coefficients are applied independently to each trial; "
+                    "no statistic is estimated across trials"
+                ),
+                "csp_patterns_interpretation": (
+                    "descriptive model patterns, not causal connectivity"
+                ),
+            },
+            "classifier": {
+                "name": name,
+                "candidate_configurations": candidate_configurations(name),
+                "selection_metric": SELECTION_METRIC,
+                "requested_xgboost_device": args.device,
+                "observed_outer_devices": sorted(
+                    str(value) for value in units_table["device"].dropna().unique()
+                ),
+            },
+            "source": {
+                "canonical_dataset": str(data_path),
+                "canonical_dataset_sha256": args.data_sha256,
+                "loso_directory": str(loso_dir) if protocol == "loso" else None,
+                "shape": list(data["X"].shape),
+                "class_names": data["class_names"],
+                "command_names": data["command_names"],
+            },
+            "results": {
+                "overall_metrics": overall,
+                "bootstrap_unit": "subject",
+                "figure_files": [
+                    str(path.relative_to(model_dir)) for path in figure_paths
+                ],
+                "shared_feature_figures": [
+                    str(path.relative_to(protocol_dir)) for path in feature_paths
+                ],
+            },
+            "execution": {
+                "command": sys.argv,
+                "seed": args.seed,
+                "strict": args.strict,
+                "hostname": platform.node(),
+                "slurm_job_id": os.environ.get("SLURM_JOB_ID"),
+                "python": sys.version,
+                "platform": platform.platform(),
+                "packages": {
+                    package: package_version(package)
+                    for package in [
+                        "numpy", "pandas", "scipy", "matplotlib", "mne",
+                        "scikit-learn", "xgboost", "joblib",
+                    ]
+                },
+                "git": git_provenance(script_path.parent),
+                "script": script_path.name,
+                "script_sha256": sha256_file(script_path),
+            },
+        }
+        artifact_files = sorted(
+            [
+                path for path in model_dir.rglob("*")
+                if path.is_file() and path.name != "run_manifest.json"
+            ]
+            + [
+                path for path in representation_dir.rglob("*")
+                if path.is_file()
+            ]
+        )
+        manifest["artifact_sha256"] = {
+            str(path.relative_to(protocol_dir)): sha256_file(path)
+            for path in artifact_files
+        }
+        write_json(manifest, model_dir / "run_manifest.json")
+        protocol_metrics.append(overall)
+        print(
+            f"Completed {protocol}/{name}: "
+            f"accuracy={overall['accuracy']:.4f}, "
+            f"macro-F1={overall['macro_f1']:.4f}, "
+            f"kappa={overall['kappa']:.4f}, "
+            f"macro-AUC={overall['macro_ovr_roc_auc']:.4f}"
+        )
 
-    parser.add_argument(
-        "--classifiers",
-        type=str,
-        default="all",
-        help=(
-            "Classifiers to run: all, lda, logistic_regression, xgboost, "
-            "or comma-separated list such as lda,logistic_regression,xgboost."
-        ),
-    )
-
-    parser.add_argument(
-        "--sfreq",
-        type=float,
-        default=250.0,
-        help="Sampling frequency in Hz.",
-    )
-
-    parser.add_argument(
-        "--n_csp_components",
-        type=int,
-        default=4,
-        help="Number of CSP components per frequency band.",
-    )
-
-    parser.add_argument(
-        "--k_features",
-        type=int,
-        default=12,
-        help="Number of selected FBCSP features.",
-    )
-
-    parser.add_argument(
-        "--filter_order",
-        type=int,
-        default=4,
-        help="Butterworth filter order.",
-    )
-
-    parser.add_argument(
-        "--random_state",
-        type=int,
-        default=42,
-        help="Random seed.",
-    )
-
-    parser.add_argument(
-        "--save_models",
-        action="store_true",
-        help=(
-            "If enabled, save fitted models as .joblib files. "
-            "These files should not be pushed to GitHub."
-        ),
-    )
-
-    return parser.parse_args()
+    create_protocol_comparison(protocol_metrics, protocol_dir, args.figure_dpi)
+    return protocol_metrics
 
 
 # ----------------------------------------------------------------------
-# MAIN
+# DEVICE E FUNZIONE PRINCIPALE
 # ----------------------------------------------------------------------
+
+def validate_device(args: argparse.Namespace) -> dict[str, Any]:
+    """Verifica che CUDA sia richiesta soltanto per una build XGBoost CUDA."""
+
+    info: dict[str, Any] = {
+        "requested_xgboost_device": args.device,
+        "fbcsp_device": "cpu",
+        "lda_device": "cpu",
+        "logistic_regression_device": "cpu",
+        "xgboost_available": XGBOOST_AVAILABLE,
+        "xgboost_version": package_version("xgboost"),
+    }
+    if "xgboost" in args.classifiers and not XGBOOST_AVAILABLE:
+        raise ImportError("XGBoost selezionato ma non installato nell'ambiente.")
+    if args.device == "cuda" and "xgboost" in args.classifiers:
+        build_info = xgb.build_info()
+        if not bool(build_info.get("USE_CUDA", False)):
+            raise RuntimeError("La build XGBoost installata non include CUDA.")
+        try:
+            gpu_name = subprocess.check_output(
+                [
+                    "nvidia-smi",
+                    "--query-gpu=name",
+                    "--format=csv,noheader",
+                ],
+                text=True,
+                stderr=subprocess.STDOUT,
+            ).strip().splitlines()[0]
+        except (OSError, subprocess.CalledProcessError, IndexError) as error:
+            raise RuntimeError(
+                "--device cuda richiesto ma nessuna GPU NVIDIA è visibile. "
+                "Eseguire dentro un'allocazione Slurm GPU."
+            ) from error
+        info.update({"xgboost_build_info": build_info, "gpu_name": gpu_name})
+    return info
+
 
 def main() -> None:
+    """Esegue i protocolli richiesti senza usare gli outer test nel tuning."""
+
     args = parse_args()
+    started = time.time()
+    set_log_level("WARNING")
+    np.random.seed(args.seed)
 
-    data_path = Path(args.data_path)
-    output_dir = Path(args.output_dir)
-    ensure_dir(output_dir)
+    data_path = args.data_path.resolve()
+    loso_dir = args.loso_dir.resolve()
+    output_dir = args.output_dir.resolve()
+    output_dir.mkdir(parents=True, exist_ok=True)
 
-    classifiers = parse_classifier_list(args.classifiers)
+    print_header("MI FBCSP — LEAKAGE-SAFE CLASSIFIER ABLATION")
+    print(f"Canonical input: {data_path}")
+    print(f"LOSO splits:     {loso_dir}")
+    print(f"Output:          {output_dir}")
+    print(f"Protocol:        {args.protocol}")
+    print(f"Classifiers:     {args.classifiers}")
+    print(f"Seed:            {args.seed}")
+    print(f"Strict mode:     {args.strict}")
 
-    data = load_npz_dataset(data_path)
+    compute = validate_device(args)
+    print("FBCSP compute:   CPU")
+    print(f"XGBoost device:  {args.device}")
+    if compute.get("gpu_name"):
+        print(f"GPU:             {compute['gpu_name']}")
 
-    X_train = data["X_train"]
-    y_train = np.ravel(data["y_train"]).astype(int)
-    X_test = data["X_test"]
-    y_test = np.ravel(data["y_test"]).astype(int)
-
-    validate_data(X_train, y_train, X_test, y_test)
-
-    class_names, command_names = get_class_and_command_names(data)
-
-    sfreq = float(np.ravel(data["sfreq"])[0]) if "sfreq" in data else args.sfreq
-
+    data = load_canonical_dataset(data_path)
+    input_checks = validate_canonical_dataset(data, args.strict)
+    args.data_sha256 = sha256_file(data_path)
     config = FBCSPConfig(
-        sfreq=sfreq,
+        sfreq_hz=data["sfreq_hz"],
         n_csp_components=args.n_csp_components,
         k_features=args.k_features,
         filter_order=args.filter_order,
-        random_state=args.random_state,
+        seed=args.seed,
+    )
+    print(f"Input shape:      {data['X'].shape}")
+    print(f"Bands:            {config.bands}")
+    print(f"CSP components:   {config.n_csp_components} per band")
+    print(f"Selected features:{min(config.k_features, len(config.bands) * config.n_csp_components)}")
+
+    print_header("PRECOMPUTE FIXED PER-TRIAL FILTER BANK")
+    filtered = precompute_filter_bank(data["X"], config)
+
+    all_summary: list[dict[str, Any]] = []
+    for protocol in requested_protocols(args.protocol):
+        if protocol == "cross_session":
+            units = cross_session_units(
+                data, args.cross_session_cv_splits, args.seed
+            )
+        elif protocol == "subjectwise_cross_session":
+            units = subjectwise_cross_session_units(data, args.seed, args.strict)
+        elif protocol == "loso":
+            units = loso_units(data, loso_dir, args.strict)
+        else:
+            raise ValueError(f"Protocollo non supportato: {protocol}.")
+        all_summary.extend(run_protocol(
+            protocol,
+            units,
+            filtered,
+            data,
+            config,
+            data_path,
+            loso_dir,
+            input_checks,
+            output_dir,
+            args,
+        ))
+
+    summary = pd.DataFrame(all_summary)
+    summary.to_csv(output_dir / "global_protocol_classifier_summary.csv", index=False)
+    write_json(
+        {
+            "generated_at_utc": datetime.now(timezone.utc).isoformat(),
+            "compute": compute,
+            "results": all_summary,
+        },
+        output_dir / "global_summary.json",
+    )
+    print_header("FBCSP PIPELINE COMPLETATA")
+    print(f"Results: {output_dir}")
+    print(f"Runtime: {time.time() - started:.1f} s")
+    print(
+        "Interpretation reminder: pooled cross-session, subject-wise "
+        "cross-session e unseen-subject LOSO rispondono a domande diverse; "
+        "i point estimate non devono essere trattati come lo stesso protocollo."
     )
 
-    print("\n" + "=" * 70)
-    print("FBCSP CLASSIFIER ABLATION")
-    print("=" * 70)
-    print(f"Data path:       {data_path}")
-    print(f"Output dir:      {output_dir}")
-    print(f"Mode:            {args.mode}")
-    print(f"Classifiers:     {classifiers}")
-    print(f"X_train shape:   {X_train.shape}")
-    print(f"X_test shape:    {X_test.shape}")
-    print(f"Classes:         {class_names}")
-    print(f"Commands:        {command_names}")
-    print(f"Sampling freq:   {config.sfreq}")
-    print(f"Bands:           {config.bands}")
-    print(f"CSP components:  {config.n_csp_components} per band")
-    print(f"K features:      {min(config.k_features, len(config.bands) * config.n_csp_components)}")
-    print(f"Save models:     {args.save_models}")
-    print("=" * 70 + "\n")
-
-    global_config = {
-        "data_path": str(data_path),
-        "output_dir": str(output_dir),
-        "mode": args.mode,
-        "classifiers": classifiers,
-        "sfreq": config.sfreq,
-        "bands": config.bands,
-        "n_csp_components": config.n_csp_components,
-        "k_features": min(config.k_features, len(config.bands) * config.n_csp_components),
-        "filter_order": config.filter_order,
-        "random_state": config.random_state,
-        "class_names": class_names,
-        "command_names": command_names,
-        "methodological_reference": (
-            "Ang et al., 2012 - Filter Bank Common Spatial Pattern Algorithm "
-            "on BCI Competition IV Datasets 2a and 2b"
-        ),
-        "interpretation": (
-            "Classifier ablation on top of a fixed FBCSP representation. "
-            "This separates the contribution of EEG-specific feature extraction "
-            "from the contribution of the final decision model."
-        ),
-    }
-
-    save_json(global_config, output_dir / "config.json")
-
-    summary_frames = []
-
-    if args.mode in {"pooled", "both"}:
-        pooled_df = run_pooled_models(
-            X_train=X_train,
-            y_train=y_train,
-            X_test=X_test,
-            y_test=y_test,
-            config=config,
-            classifiers=classifiers,
-            class_names=class_names,
-            command_names=command_names,
-            output_dir=output_dir,
-            subjects_test=data.get("subjects_test"),
-            save_models=args.save_models,
-        )
-
-        summary_frames.append(pooled_df)
-
-    subject_keys_available = "subjects_train" in data and "subjects_test" in data
-
-    if args.mode in {"subjectwise", "both"}:
-        if not subject_keys_available:
-            print(
-                "Subject-wise mode requested, but subjects_train/subjects_test "
-                "were not found in the input .npz. Skipping subject-wise analysis."
-            )
-        else:
-            subjectwise_df = run_subjectwise_models(
-                X_train=X_train,
-                y_train=y_train,
-                subjects_train=data["subjects_train"],
-                X_test=X_test,
-                y_test=y_test,
-                subjects_test=data["subjects_test"],
-                config=config,
-                classifiers=classifiers,
-                class_names=class_names,
-                command_names=command_names,
-                output_dir=output_dir,
-                save_models=args.save_models,
-            )
-
-            summary_frames.append(subjectwise_df)
-
-    if summary_frames:
-        global_summary_df = pd.concat(summary_frames, axis=0, ignore_index=True)
-        global_summary_df.to_csv(output_dir / "global_model_comparison.csv", index=False)
-
-        save_json(
-            {"global_model_comparison": global_summary_df.to_dict(orient="records")},
-            output_dir / "global_model_comparison.json",
-        )
-
-    print(f"\nResults saved in: {output_dir.resolve()}")
-
-
-# ----------------------------------------------------------------------
-# ENTRY POINT
-# ----------------------------------------------------------------------
 
 if __name__ == "__main__":
     main()
